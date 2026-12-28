@@ -527,7 +527,7 @@ in
         Directory with one folder per project that an agent session leads. A finished session is opened again
         with its open-again.sh PROJECT TEXT owner, which wb-web runs as services.workbench.user, with bash and tmux
         on its path, when the owner goes on with it. PROJECT/SESSION names the session to open, and
-        PROJECT/CLOSING-RECORD.md is shown when Brain has only that the session finished.
+        PROJECT/CLOSING-RECORD.md is shown when second-brain has only that the session finished.
         Null shows the records without a way to go on.
       '';
     };
@@ -780,25 +780,25 @@ in
         type = types.nullOr types.str;
         default = null;
         example = "https://brain.example.org/services/brain/";
-        description = "HTTP(S) base URL of the second brain, for Tasks, Records and what Agents shows of it. Include any upstream mount path. Use plain HTTP only on a trusted network such as WireGuard. Set together with brain.tokenFile; null disables the integration.";
+        description = "HTTP(S) base URL of second-brain, for Tasks, Records and what Agents shows of it. Include any upstream mount path. Use plain HTTP only on a trusted network such as WireGuard. Set together with brain.tokenFile; null disables the integration.";
       };
       cardsUrl = mkOption {
         type = types.nullOr types.str;
         default = null;
         example = "http://127.0.0.1:7679";
-        description = "HTTP(S) base URL of the second brain's helper `cards`, for the flashcards in Review and for artifacts that read which are due. It is sent the key of brain.tokenFile. Needs brain.url; null leaves Review without cards, and it says so.";
+        description = "HTTP(S) base URL of second-brain's helper `cards`, for the flashcards in Review and for artifacts that read which are due. It is sent the key of brain.tokenFile. Needs brain.url; null leaves Review without cards, and it says so.";
       };
       tokenFile = mkOption {
         type = types.nullOr types.str;
         default = null;
         example = "/run/secrets/workbench-brain-token";
-        description = "Absolute path as a string (not a Nix path literal) to the Brain bearer token file, loaded into wb-web with LoadCredential. Every signed-in user of Workbench reads and writes with this key, so what it may see and change is what they may. What the owner confirmed takes a key in the name of the owner's own.";
+        description = "Absolute path as a string (not a Nix path literal) to the second-brain bearer token file, loaded into wb-web with LoadCredential. Every signed-in user of Workbench reads and writes with this key, so what it may see and change is what they may. What the owner confirmed takes a key in the name of the owner's own.";
       };
       acknowledgeTokenFile = mkOption {
         type = types.nullOr types.str;
         default = null;
         example = "/run/secrets/workbench-brain-acknowledge-token";
-        description = "Absolute path as a string (not a Nix path literal) to a second Brain bearer token file, loaded into wb-web with LoadCredential and used only for what the owner alone may say: that they have read a finished session's closing record, or have seen or answered a page or build, or have seen what changed. Use a key that may set only the fields `seen` and `answered`. Null shows the records without a way to mark them as read.";
+        description = "Absolute path as a string (not a Nix path literal) to a second bearer token file, loaded into wb-web with LoadCredential and used only for what the owner alone may say: that they have read a finished session's closing record, or have seen or answered a page or build, or have seen what changed. Use a key that may set only the fields `seen` and `answered`. Null shows the records without a way to mark them as read.";
       };
     };
 

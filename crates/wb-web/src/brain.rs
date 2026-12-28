@@ -1,9 +1,11 @@
-//! The one client of the second brain (its `API.md` is the contract), and what the page may ask
+//! The one client of second-brain (its `API.md` is the contract), and what the page may ask
 //! of it. The address and the keys stay here. The page speaks the same API through these routes;
 //! what a key may see and change is the service's own rule.
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::extract::{RawQuery, State};
@@ -75,18 +77,23 @@ impl IntoResponse for Error {
         };
         let away = StatusCode::SERVICE_UNAVAILABLE;
         match self {
-            Self::NotConfigured => coded(away, "brain_not_configured", "Brain is not configured"),
+            Self::NotConfigured => coded(
+                away,
+                "brain_not_configured",
+                "second-brain is not configured",
+            ),
             Self::NoCards => coded(
                 away,
                 "cards_not_configured",
                 "Workbench has no address for flashcards (services.workbench.brain.cardsUrl)",
             ),
-            Self::Unavailable => coded(away, "brain_unavailable", "Brain is unavailable"),
+            Self::Unavailable => coded(away, "brain_unavailable", "second-brain is unavailable"),
             Self::BadRequest(message) => {
                 ApiError::new(StatusCode::BAD_REQUEST, message).into_response()
             }
             Self::NotFound(_) => {
-                ApiError::new(StatusCode::NOT_FOUND, "Brain record not found").into_response()
+                ApiError::new(StatusCode::NOT_FOUND, "second-brain record not found")
+                    .into_response()
             }
             Self::Refused(status, error, more) => {
                 // The browser reads 401 as its own sign-in having ended, not as a refusal of the server's key.
@@ -116,6 +123,8 @@ pub struct Brain {
     acknowledge_token_file: Option<PathBuf>,
     up: watch::Sender<bool>,
     changed: broadcast::Sender<Changed>,
+    /// The requests that fail at present, and how.
+    failing: Mutex<BTreeMap<String, u16>>,
 }
 
 /// A row of the service, with what this server itself reads of it.
@@ -156,7 +165,7 @@ type Query<'a> = &'a [(&'a str, &'a str)];
 fn address(base: &reqwest::Url, path: &[&str], query: Query) -> reqwest::Url {
     let mut url = base.clone();
     url.path_segments_mut()
-        .expect("Brain base URL is HTTP(S)")
+        .expect("second-brain base URL is HTTP(S)")
         .pop_if_empty()
         .push("v1")
         .extend(path);
@@ -191,6 +200,7 @@ impl Brain {
             acknowledge_token_file: config.acknowledge_token_file.clone(),
             up: watch::channel(false).0,
             changed: broadcast::channel(BEHIND).0,
+            failing: Mutex::default(),
         }
     }
 
@@ -257,7 +267,7 @@ impl Brain {
     fn acknowledger(&self) -> Result<&Path, Error> {
         self.acknowledge_token_file.as_deref().ok_or_else(|| {
             conflict(
-                "brain.acknowledgeTokenFile is not set in web.json, so Workbench cannot tell Brain what you have read or answered",
+                "brain.acknowledgeTokenFile is not set in web.json, so Workbench cannot tell second-brain what you have read or answered",
             )
         })
     }
@@ -293,10 +303,48 @@ impl Brain {
         Ok(trimmed.to_owned())
     }
 
+    /// Says once in the journal that a request fails, and once that it is answered again: what kind
+    /// it is and the status, never what it asked for.
+    fn note(&self, request: String, status: Option<StatusCode>, fails: bool) {
+        let mut failing = (self.failing.lock()).unwrap_or_else(PoisonError::into_inner);
+        if !fails {
+            if failing.remove(&request).is_some() {
+                tracing::info!(request, "second-brain answers again");
+            }
+            return;
+        }
+        let status = status.map_or(0, |s| s.as_u16());
+        if failing.insert(request.clone(), status) != Some(status) {
+            tracing::warn!(request, status, "second-brain does not answer as it should");
+        }
+    }
+
     async fn send<T: DeserializeOwned>(
         &self,
         token_file: &Path,
         request: reqwest::RequestBuilder,
+    ) -> Result<T, Error> {
+        let (client, request) = request.build_split();
+        let request = request.map_err(|_| Error::Unavailable)?;
+        let name = kind(&request);
+        let mut status = None;
+        let request = reqwest::RequestBuilder::from_parts(client, request);
+        let answer = self.answer(token_file, request, &mut status).await;
+        let refused = [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN];
+        let fails = match &answer {
+            Err(Error::Unavailable) => true,
+            Err(Error::Refused(status, ..)) => refused.contains(status),
+            _ => false,
+        };
+        self.note(name, status, fails);
+        answer
+    }
+
+    async fn answer<T: DeserializeOwned>(
+        &self,
+        token_file: &Path,
+        request: reqwest::RequestBuilder,
+        got: &mut Option<StatusCode>,
     ) -> Result<T, Error> {
         #[derive(Deserialize)]
         struct Refusal {
@@ -311,6 +359,7 @@ impl Brain {
             .await
             .map_err(|_| Error::Unavailable)?;
         let status = response.status();
+        *got = Some(status);
         if !status.is_success() && !status.is_client_error() {
             // In particular do not forward or follow redirects.
             return Err(Error::Unavailable);
@@ -327,7 +376,11 @@ impl Brain {
             Err(_) => return Err(Error::Unavailable),
         };
         if json!([said.error, said.more]).to_string().contains(&token) {
-            return Err(Error::Refused(status, "Brain refused this".into(), None));
+            return Err(Error::Refused(
+                status,
+                "second-brain refused this".into(),
+                None,
+            ));
         }
         if status == StatusCode::NOT_FOUND {
             return Err(Error::NotFound(said.error));
@@ -379,6 +432,14 @@ impl Brain {
             }
         }
     }
+}
+
+/// `GET find`: the route alone, for what follows it may name a record.
+fn kind(request: &reqwest::Request) -> String {
+    let path = request.url().path();
+    let route = path.rsplit_once("/v1/").map_or("", |(_, route)| route);
+    let route = route.split('/').next().unwrap_or_default();
+    format!("{} {route}", request.method())
 }
 
 fn conflict(message: impl Into<String>) -> Error {

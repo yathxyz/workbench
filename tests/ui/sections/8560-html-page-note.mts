@@ -16,7 +16,7 @@ await section('A note that is an HTML page is shown to read, with the reason (N1
     await p.waitForFunction(() => window.__canvas?.BOOTED);
     await open('held-notes');
     await p.locator('#records-list button').first().waitFor();
-    check('It is in the list of held notes that Brain gives', await row.count() === 1 && await p.locator('#records-status').textContent() === '2 results', await p.locator('#records-status').textContent());
+    check('It is in the list of held notes that second-brain gives', await row.count() === 1 && await p.locator('#records-status').textContent() === '2 results', await p.locator('#records-status').textContent());
     await row.click();
     await p.locator(`#records-detail[data-record-id="${held.id}"]`).waitFor();
     const words = await detail.locator('#records-body').textContent();

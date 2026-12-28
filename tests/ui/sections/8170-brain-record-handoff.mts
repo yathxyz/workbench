@@ -4,7 +4,7 @@ import { H, ORIGIN, newDaemonPage } from '../daemon.mts';
 import { ofRecords, withRecordService } from '../record-service.mts';
 import { check, section } from '../shared.mts';
 
-await section('Frame-local record navigation keeps Brain UUIDs and Org identifiers distinct', () => withRecordService(async f => {
+await section('Frame-local record navigation keeps second-brain UUIDs and Org identifiers distinct', () => withRecordService(async f => {
   const p = await newDaemonPage({ isolated: true });
   const dir = fs.mkdtempSync(path.join(H.notesDir, 'record-links-'));
   const { id } = f.record, origin = new URL(ORIGIN).origin, requests: string[] = [], daemon: string[] = [];
@@ -61,14 +61,14 @@ await section('Frame-local record navigation keeps Brain UUIDs and Org identifie
     await source('org', 'id:' + missing);
     await p.keyboard.press('Control+c'); await p.keyboard.press('Control+o');
     await p.locator('#toast.show').filter({ hasText: /not found|not visible|unknown|no visible|clearance/i }).waitFor();
-    check('An unresolved id: link stays in the source frame, with no native Brain or file fallback',
+    check('An unresolved id: link stays in the source frame, with no native second-brain or file fallback',
       await p.locator('body').getAttribute('data-view') === 'editor' &&
       await p.locator('#v-editor .edwin-frame').evaluate(el => el.contains(document.activeElement)));
 
     const reads = requests.length;
     for (const [label, target, diagnostic] of [
       ['overlong Unicode query', `'((kind . "brain-search") (q . "${'🌲'.repeat(201)}"))`, 'field: q'],
-      ['short record ID', `'((kind . "brain") (id . "1234"))`, 'full Brain record ID'],
+      ['short record ID', `'((kind . "brain") (id . "1234"))`, 'full second-brain record ID'],
       ['remote Org address', `'((kind . "org-id") (id . "https://elsewhere.invalid/ref"))`, 'Org identifier'],
       ['credential', `'((kind . "held-notes") (token . "synthetic"))`, 'Unexpected'],
       ['service override', `'((kind . "brain-search") (q . "tag:green") (url . "https://elsewhere.invalid"))`, 'Unexpected'],
@@ -79,7 +79,7 @@ await section('Frame-local record navigation keeps Brain UUIDs and Org identifie
       check(`Frame handoff rejects ${label} without changing destination`,
         (await p.locator('#toast').innerText()).includes(diagnostic) && await p.locator('body').getAttribute('data-view') === 'editor');
     }
-    check('Malformed and oversized descriptors made no Brain request', requests.length === reads);
+    check('Malformed and oversized descriptors made no second-brain request', requests.length === reads);
 
     const pause = Promise.withResolvers<void>();
     const recordURL = ORIGIN + `/api/brain/show/${id}?`;
@@ -93,9 +93,9 @@ await section('Frame-local record navigation keeps Brain UUIDs and Org identifie
     } finally { pause.resolve(); }
     await opening;
     check('A late record reply cannot replace a newer destination', await p.locator('body').getAttribute('data-view') === 'outline');
-    check('Record handoffs use only serving Brain reads and do not call edwind Brain', !daemon.length && requests.every(r => r.startsWith('GET ' + origin + '/')), { requests, daemon });
+    check('Record handoffs use only serving second-brain reads and do not call edwind second-brain', !daemon.length && requests.every(r => r.startsWith('GET ' + origin + '/')), { requests, daemon });
 
-    // Keep the browser origin, mount, device and Brain identity fixed. Only
+    // Keep the browser origin, mount, device and second-brain identity fixed. Only
     // the configured board scope changes; the previous record must not reopen.
     const boardPath = ORIGIN + '/api/board';
     const headers = { etag: '"other-board"', 'x-workbench-board-scope': 'other-brain-records-board' };

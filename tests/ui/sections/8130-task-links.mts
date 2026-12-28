@@ -8,7 +8,7 @@ import { TMP, check, section } from '../shared.mts';
 
 const missing = '0194a000-0000-7000-8000-000000008130';
 
-await section('Task links and frame Scheme navigate only to an exact Brain task', async () => {
+await section('Task links and frame Scheme navigate only to an exact second-brain task', async () => {
   const token = randomBytes(32).toString('hex'), tokenFile = path.join(TMP, 'brain-task-links-token');
   const f = await startBrain(token, new URL(ORIGIN).hostname);
   let page: Page | undefined, notes: string | undefined, configured = false;
@@ -77,7 +77,7 @@ await section('Task links and frame Scheme navigate only to an exact Brain task'
     const opened = async (label: string, task: Doc, action: () => Promise<void>) => {
       await action();
       await detail.waitFor();
-      check(`${label} opens the exact Brain task despite duplicate titles`,
+      check(`${label} opens the exact second-brain task despite duplicate titles`,
         await detail.locator('.tk-body').innerText() === task.body.text &&
         await p.locator(`#tk-brain .tk-card.on[data-task-id="${task.id}"]`).isVisible());
       await detail.getByRole('button', { name: 'Close', exact: true }).click();
@@ -85,7 +85,7 @@ await section('Task links and frame Scheme navigate only to an exact Brain task'
     const rejected = async (label: string, file: string, action: () => Promise<void>, unavailable = false) => {
       const before = await snapshot();
       const [reply] = await Promise.all([p.waitForResponse(TASK_LIST), action()]);
-      await p.locator('#toast.show').getByText(unavailable ? /brain is unavailable/i : /no visible brain task|task.*not found/i).waitFor();
+      await p.locator('#toast.show').getByText(unavailable ? /second-brain is unavailable/i : /no visible brain task|task.*not found/i).waitFor();
       const after = await snapshot();
       check(`${label} leaves the original text, point, and focus intact`,
         before.view === 'editor' && before.file === file && JSON.stringify(after) === JSON.stringify(before) &&
@@ -101,7 +101,7 @@ await section('Task links and frame Scheme navigate only to an exact Brain task'
       await rejected(label + ' with an unknown ID', source.file, action);
       await open(source, 2);
       f.setAvailable(false);
-      try { await rejected(label + ' while Brain is unavailable', source.file, action, true); }
+      try { await rejected(label + ' while second-brain is unavailable', source.file, action, true); }
       finally { f.setAvailable(true); }
     }
 
@@ -109,7 +109,7 @@ await section('Task links and frame Scheme navigate only to an exact Brain task'
     const taskReads = () => f.log.filter(r => TASK_LIST.test(`${r.path}?${r.query}`)).length;
     const beforeNumber = await snapshot(), reads = taskReads();
     await followMd();
-    await p.locator('#v-editor .ed-echo').filter({ hasText: 'A task: link requires the full Brain task ID.' }).waitFor();
+    await p.locator('#v-editor .ed-echo').filter({ hasText: 'A task: link requires the full second-brain task ID.' }).waitFor();
     check('The number of an older task is not an implicit lookup or a different destination',
       beforeNumber.file === md.file && JSON.stringify(await snapshot()) === JSON.stringify(beforeNumber) && taskReads() === reads);
 

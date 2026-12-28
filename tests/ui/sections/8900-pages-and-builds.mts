@@ -24,7 +24,7 @@ await section('N115 pages and builds that agents made, by state', () => withReco
   brain.edit(tide.id, { artifact: { ...tide.body.artifact, version: '4' } });
   /* Rewrites what it asks, as the agent that made it does. */
   const asks = (question: string) => brain.edit(maps.id, { artifact: { ...maps.body.artifact, judged: { state: 'waits', question } } });
-  /* What the page told Brain for the owner, refused or not. */
+  /* What the page told second-brain for the owner, refused or not. */
   const told = () => brain.saves.filter(s => s.by === 'seen').map(s => s.save);
   const page = await dpage(true, { isolated: true });
   const texts = (box: string) => page.$$eval(box + ' .made', SAYS);
@@ -72,7 +72,7 @@ await section('N115 pages and builds that agents made, by state', () => withReco
     check('N115: what was folded or unfolded stays so when the list is read again', (await heads()).slice(2).join() === 'Out of date (1) folded,Half done (1),Replaced (1) folded,Parked (1)', (await heads()).join());
     await press(inBox(1), 'wb-made-answered'); await settled(2);
     await press(inBox(2), 'wb-made-not-needed'); await settled(1);
-    check('N115: “Answered” and “Not needed” tell Brain which question, and it waits no longer', [maps, names].map(d => `${d.body.answered.question} ${d.body.answered.answer}`).join() === `Blue, grey or green? answered,${evil} not needed` && [maps, names].every(d => d.body.seen && d.body.answered.at) && (await heads())[0] === 'Current (4)', JSON.stringify(told()) + ' ' + (await heads()).join());
+    check('N115: “Answered” and “Not needed” tell second-brain which question, and it waits no longer', [maps, names].map(d => `${d.body.answered.question} ${d.body.answered.answer}`).join() === `Blue, grey or green? answered,${evil} not needed` && [maps, names].every(d => d.body.seen && d.body.answered.at) && (await heads())[0] === 'Current (4)', JSON.stringify(told()) + ' ' + (await heads()).join());
     await page.click('#mesh-made .made .made-title');
     await until(() => page.$eval('#records-detail', (e, id) => (e as HTMLElement).dataset.recordId === id, tide.id), 8000);
     check('N115: one without a web address opens as its record', await page.isVisible('#v-records') && await page.textContent('#records-body') === 'High at noon.');
@@ -82,40 +82,40 @@ await section('N115 pages and builds that agents made, by state', () => withReco
 
     const number = async () => await page.isVisible('#mesh-unseen') ? page.textContent('#mesh-unseen span') : '', again = () => page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
     await again();
-    check('N115: nothing is said of changes in Brain while all are seen, nor of what the owner did here', await until(async () => await number() === '', 8000), await number());
-    // Old answers stand above their note once it changes: more of them than Brain gives in one part.
+    check('N115: nothing is said of changes in second-brain while all are seen, nor of what the owner did here', await until(async () => await number() === '', 8000), await number());
+    // Old answers stand above their note once it changes: more of them than second-brain gives in one part.
     const third = brain.add({ title: 'A third' }, { id: idOf(0xffff), at: ago(3 * HOUR) });
     for (let n = 0; n < 205; n++) brain.add({ title: `Old answer ${n}`, of: third.id }, { id: idOf(0x9000 + n), at: ago(2 * HOUR) });
     brain.edit(third.id, { text: 'More of it.' });
     await again();
-    check('N115: a change behind many that only moved with it is counted', await until(async () => await number() === '1 change in Brain not seen yet', 8000), await number());
+    check('N115: a change behind many that only moved with it is counted', await until(async () => await number() === '1 change in second-brain not seen yet', 8000), await number());
     const task = brain.add({ title: 'A finished task', tags: ['issue'] }, { at: ago(2 * HOUR) }), withdrawn = brain.add({ title: 'A withdrawn note' }, { at: ago(2 * HOUR) });
     brain.edit(task.id, { resolved: ago(0) }); brain.edit(withdrawn.id, {}, { gone: true });
     brain.add({ title: evil });
     const light = thing(9, 'Lighthouse sketch', ago(0), { state: 'waits', question: 'Red or white?' }, { url: 'https://pages.example/light' });
     const closing = brain.add({ title: 'pier: finished', text: '## Result\n\nThe pier stands.', tags: ['closing-record'] });
     await again();
-    check('N115: when Brain gives them in parts, the number says that there are more', await until(async () => await number() === '4+ changes in Brain not seen yet', 8000), await number());
+    check('N115: when second-brain gives them in parts, the number says that there are more', await until(async () => await number() === '4+ changes in second-brain not seen yet', 8000), await number());
     await settled(1);
-    const listed = () => page.$$eval('.unseen .made', SAYS), shown = async () => (await listed()).map(t => t.split(' | ')[0]).join(), words = () => page.textContent('#mesh-detail .mesh-meta'), seen = '.unseen [data-command="wb-brain-seen"]';
+    const listed = () => page.$$eval('.unseen .made', SAYS), shown = async () => (await listed()).map(t => t.split(' | ')[0]).join(), words = () => page.textContent('#mesh-detail .mesh-meta'), seen = '.unseen [data-command="wb-second-brain-seen"]';
     const first = `Lighthouse sketch,${evil},A withdrawn note,A finished task`;
     brain.refusing.request = (_, path, query) => path === '/v1/find' && query.get('tag') === '-closing-record' && query.get('skip') !== '0' ? 'it broke' : undefined;
-    await press('#mesh-unseen', 'wb-brain-unseen'); await until(async () => /not complete/.test(await words() || ''), 8000);
+    await press('#mesh-unseen', 'wb-second-brain-unseen'); await until(async () => /not complete/.test(await words() || ''), 8000);
     check('N115: a list that was not read to its end says so, and nothing can be marked', !await page.$(seen) && await shown() === first, await words() + ' ' + await shown());
     brain.refusing.request = undefined;
-    await press('#mesh-unseen', 'wb-brain-unseen'); await page.waitForSelector(seen);
+    await press('#mesh-unseen', 'wb-second-brain-unseen'); await page.waitForSelector(seen);
     check('N115: “Show” lists all of them, read in parts, without the finished agents, as text', await shown() === first + ',A third' && /^5 changes/.test(await words() || '') && !await page.$('.unseen img'), await words() + ' ' + await shown());
     check('N115: each says what became of it, its tags and who did it', (await listed()).map(t => t.split(' | ')[1]!.split(' · ')[0]).join() === 'new,new,taken away,done,changed' && /^A finished task \| done · issue · fixture-agent · /.test((await listed())[3]!), JSON.stringify(await listed()));
     check('N115: beside the button stands what is not listed', /Old conversations and the diary are not listed/.test(await page.textContent('.unseen > p') || ''));
     await shot(page, 'brain-not-seen');
     brain.refusing.request = method => method === 'POST' ? 'this key may not say that' : undefined;
     await page.click(seen); await toast(/may not say that/);
-    check('N115: when Brain refuses, its reason shows and the list stays', await shown() === first + ',A third' && brain.mark.versions.length === 0);
+    check('N115: when second-brain refuses, its reason shows and the list stays', await shown() === first + ',A third' && brain.mark.versions.length === 0);
     brain.refusing.request = undefined; brain.edit(third.id, { text: 'Still more of it.' });
-    await page.click(seen + ':enabled'); await until(async () => await number() === '1 change in Brain not seen yet', 8000);
+    await page.click(seen + ':enabled'); await until(async () => await number() === '1 change in second-brain not seen yet', 8000);
     const left = await settled(1);
-    check('N115: “Mark all as seen” covers what was listed and nothing later; what waits and the finished agents stay', brain.mark.body.seen === light.changed_at && await number() === '1 change in Brain not seen yet' && !await page.$('.unseen') && /^Lighthouse sketch \| Waits/.test(left[0]!) && await page.isVisible('#mesh-finished .fin') && !closing.body.seen, JSON.stringify([brain.mark.body, light.changed_at, left]));
-    await press('#mesh-unseen', 'wb-brain-unseen'); await page.click('.unseen .made-title');
+    check('N115: “Mark all as seen” covers what was listed and nothing later; what waits and the finished agents stay', brain.mark.body.seen === light.changed_at && await number() === '1 change in second-brain not seen yet' && !await page.$('.unseen') && /^Lighthouse sketch \| Waits/.test(left[0]!) && await page.isVisible('#mesh-finished .fin') && !closing.body.seen, JSON.stringify([brain.mark.body, light.changed_at, left]));
+    await press('#mesh-unseen', 'wb-second-brain-unseen'); await page.click('.unseen .made-title');
     await until(() => page.$eval('#records-detail', (e, id) => (e as HTMLElement).dataset.recordId === id, third.id), 8000);
     check('N115: a change opens as its record', await page.textContent('#records-body') === 'Still more of it.');
     await page.fill('#records-query', ''); await page.press('#records-query', 'Enter');
@@ -128,7 +128,7 @@ await section('N115 pages and builds that agents made, by state', () => withReco
     await page.setViewportSize({ width: 390, height: 844 });
     // The list of changes is still open, so here it has the screen.
     await page.waitForSelector(seen);
-    check('N115: on a phone the changes in Brain have the screen, and fit', !await page.isVisible('#mesh-list') && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    check('N115: on a phone the changes in second-brain have the screen, and fit', !await page.isVisible('#mesh-list') && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await shot(page, 'brain-not-seen-phone');
     await page.click('#mesh-detail .mesh-back');
     await press('#mesh-made', 'wb-made-all');
@@ -149,7 +149,7 @@ await section('N115 pages and builds that agents made, by state', () => withReco
     await page.reload(); await until(() => page.evaluate(() => window.__canvas?.BOOTED && window.__perf?.frame?.ready), 30000); await page.evaluate(() => { window.__canvas.setView('agents'); });
     await until(() => page.$eval('#mesh-made', e => /All 78 by state/.test(e.textContent || '')), 8000);
     check('N115: many that nobody has judged do not come on top', !(await texts('#mesh-made')).length, JSON.stringify(await texts('#mesh-made')));
-    check('N115: but they are changes in Brain, which are counted as soon as the page is there', await until(async () => await number() === '70+ changes in Brain not seen yet', 8000), await number());
+    check('N115: but they are changes in second-brain, which are counted as soon as the page is there', await until(async () => await number() === '70+ changes in second-brain not seen yet', 8000), await number());
     await press('#mesh-made', 'wb-made-all');
     check('N115: they are all in the whole list, before the folded ones', (await heads()).slice(-4).join() === 'Not judged (70),Half done (1),Replaced (1) folded,Parked (1) folded' && (await texts('.made-all')).length === 78, (await heads()).join());
     await page.click('#mesh-detail .mesh-back'); await page.waitForSelector('#mesh-made');
@@ -158,7 +158,7 @@ await section('N115 pages and builds that agents made, by state', () => withReco
     check('N115: without the record of what the owner has seen, the line on changes is not there', await until(async () => await number() === '', 8000), await number());
     brain.setAvailable(false);
     await again();
-    check('N115: when Brain does not answer, the group says that some may be missing', await until(() => page.$eval('#mesh-made', e => /may be missing here: Brain is unavailable/.test(e.textContent || '')), 8000) && await page.isVisible('#mesh-list'));
+    check('N115: when second-brain does not answer, the group says that some may be missing', await until(() => page.$eval('#mesh-made', e => /may be missing here: second-brain is unavailable/.test(e.textContent || '')), 8000) && await page.isVisible('#mesh-list'));
   } finally { await page.close(); }
 }));
 

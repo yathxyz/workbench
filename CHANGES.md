@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The service is called **second-brain** wherever Workbench names it: in Tasks, Records, Review, Agents, Editor and the palette. Four commands have a new name, for a key that you bound to one: `wb-second-brain-unseen`, `wb-second-brain-open`, `wb-second-brain-seen` and `wb-editor-second-brain-backlinks`. Options, settings and the capability `brain` stay as they are.
+- **Needs Edwin 0.39.1 on the same host at the same time.** Edwin gave its commands the new name, and an agent transcript refuses the one that follows a link by that name.
+- The journal of the web server says when a request to second-brain fails and when it is answered again: which kind of request and the status, never its contents.
+- Tasks no longer waits for ever for a read that gets no answer: after a minute it says that second-brain is unavailable and offers Retry.
+- A click beside the reference of a task selects the task; only the reference itself opens it.
+- On a phone, the name of a missing setting in Review is no longer cut off.
 - **Workbench now needs the second brain** behind `services.workbench.brain.url`; the older Brain is not asked any more, so change the address and the two keys together with this version. The second key should be one that may set only the fields `seen` and `answered`, and both should have the name of the owner's own key, or what the owner confirmed cannot be edited here. A record is free JSON with tags and links: any one opens in Records, whatever its tags, with all its fields, its links both ways, its thread and its earlier versions. Gone are repeating tasks, the owner of a task, the search operators `and`, `or`, parentheses and `kind:` (use words, `tag:x`, `-tag:x`). An artifact that reads tasks or the journal through `brain` gets the records as the service has them and must be adapted.
 - **Review asks the second brain's helper `cards` directly**, no longer through edwind: set its address in `services.workbench.brain.cardsUrl`. Without it Review has no cards and says so. It uses the same key as Tasks and Records. An answer about one review drops that review only when it can never be stored; one that the key may not write stays and waits.
 - Agents says how many records changed since you last looked. **Show** lists them, and **Mark all as seen** clears them, on every device. It needs a record named `seen-until` in the second brain.

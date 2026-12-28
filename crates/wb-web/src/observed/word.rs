@@ -17,7 +17,7 @@ pub enum Says {
     Answered,
 }
 
-/// How a task in Brain stands for one that waits for it.
+/// How a task in second-brain stands for one that waits for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Is {

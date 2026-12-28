@@ -49,7 +49,7 @@ await section('Review commands preserve grading, history and typed answers', asy
     await p.mouse.move(box.x + 30, box.y + 30, { steps: 3 }); await p.mouse.up();
     await p.locator('#rv-clearink').click(); await p.locator('#v-review').focus();
     await press('Space'); await writeKey('3', 3, 'C');
-    check('A drawn answer sends only Brain\'s review fields', writes.at(-1)?.mode === 'pen' &&
+    check('A drawn answer sends only second-brain\'s review fields', writes.at(-1)?.mode === 'pen' &&
       Object.keys(brain.posts.at(-1)![0]).sort().join() === 'card,duration_ms,grade,id,mode,reviewed_at', brain.posts.at(-1));
   } finally { await p.close(); }
 });

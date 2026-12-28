@@ -677,9 +677,9 @@ interface NoteRow {
   id: string; path: string; title: string; kind: string; // 'file' or 'heading', and others from the index
   level?: number; tags: string[]; body: string; line: number;
 }
-/* One review as Brain keeps it: the client's UUID, the card's Brain id, the grade (-2 bury, -1 suspend, 0 undo the
+/* One review as second-brain keeps it: the client's UUID, the card's second-brain id, the grade (-2 bury, -1 suspend, 0 undo the
  * card's previous review, 1-4 again to easy), when it was made, how long it took and the answer mode. cursor is
- * Brain's place for it in the order Brain received it; a review not yet in Brain has none. */
+ * second-brain's place for it in the order second-brain received it; a review not yet in second-brain has none. */
 interface ReviewLine {
   id: string; card: string; grade: number; reviewed_at: string; duration_ms?: number; mode?: string; cursor?: string; received_at?: string;
 }

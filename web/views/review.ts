@@ -7,15 +7,15 @@ import { runCommand } from '../shell/view-commands';
 import { viewById, type ViewContext } from './registry';
 import { VIEW, viewFocusIntent, viewNavigation } from './visit';
 
-// ------------------------------------------------------------------ flashcards: a review view over Brain's cards
-// Cards, decks and reviews are Brain's, read and written at /api/cards, /api/decks and /api/reviews.
-// A card is one Brain record tagged flashcard with one schedule. Scheduling is FSRS-6 computed here from Brain's
+// ------------------------------------------------------------------ flashcards: a review view over second-brain's cards
+// Cards, decks and reviews are second-brain's, read and written at /api/cards, /api/decks and /api/reviews.
+// A card is one second-brain record tagged flashcard with one schedule. Scheduling is FSRS-6 computed here from second-brain's
 // append-only review log, in the order the reviews were made; nothing is scheduled or stored on a card.
 /* A card as the view shows it. A cloze card has its text in front; without a number every deletion is asked. */
 interface RvCard { id: string; title: string; decks: string[]; tags: string[]; kind: 'basic' | 'cloze' | 'type' | 'pen'; front: string; back: string; extra: string; cloze?: number }
-/* A deck in the picker: its Brain id, and its title with a short id when two titles are the same. */
+/* A deck in the picker: its second-brain id, and its title with a short id when two titles are the same. */
 interface RvDeck { id: string; label: string; title: string }
-/* A review: Brain's fields, Brain's cursor once Brain has it, and on an undo made here the review it takes back
+/* A review: second-brain's fields, second-brain's cursor once second-brain has it, and on an undo made here the review it takes back
    (kept here, never sent). */
 type RvLogLine = ReviewLine & { undoes?: string };
 /* A grade or flag this tab made, as undo needs it. */
@@ -32,10 +32,10 @@ interface RvInkPoint { x: number; y: number; p: number }
    history why the review log could not be read whole (and grading is off). */
 interface RvState { cards: RvCard[]; decks: RvDeck[]; log: RvLogLine[]; hist: Map<string, RvHist>; history: string; mode: RvMode; cur: RvCard | null; revealed: boolean; ret: number; undo: RvAct[]; deck: string; done: number; ink: RvInkPoint[][]; drawing: boolean; loaded: boolean; touched: boolean; problem: string; blocked: string }
 const FSRS_W = [0.212, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 1.8722, 0.1666, 0.796, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8729, 0.5425, 0.0912, 0.0658, 0.1542];
-/* When a review was made: its reviewed_at, but not before 1970 nor after Brain received it. */
+/* When a review was made: its reviewed_at, but not before 1970 nor after second-brain received it. */
 const madeAt = (r: ReviewLine): number => Math.min(Math.max(Date.parse(r.reviewed_at), 0), Date.parse(r.received_at ?? '') || Infinity);
-/* The schedule Brain gives a card (schedule.go in the second brain), so that a card
-   comes back here when Brain says so. Only the retention is this view's: at 0.90, Brain's, an interval is the stability. */
+/* The schedule second-brain gives a card (schedule.go of second-brain), so that a card
+   comes back here when second-brain says so. Only the retention is this view's: at 0.90, second-brain's, an interval is the stability. */
 export const FSRS = (() => {
   const W = FSRS_W, DECAY = -W[20], FACTOR = Math.pow(0.9, 1 / DECAY) - 1, DAY = 86400000, AGAIN = 600000, LONGEST = 36500;
   const R = (t: number, s: number): number => Math.pow(1 + FACTOR * t / s, DECAY);
@@ -102,7 +102,7 @@ const rvAsked = (c: RvCard, n: number) => c.cloze === undefined || n === c.cloze
 const rvAnswer: (c: RvCard) => string = c => (c.kind === 'cloze' ? [...c.front.matchAll(cloze)].filter(m => rvAsked(c, +m[1])).map(m => m[2]).join(' · ') : c.back);
 const rvFront: (c: RvCard) => string = c => c.front;
 const rvReviewsFor = (id: string): RvLogLine[] => RV.hist.get(id)?.grades ?? [];
-/* Each card's history from the log in the order Brain received it (this browser's waiting reviews last, in the order
+/* Each card's history from the log in the order second-brain received it (this browser's waiting reviews last, in the order
    made): an undo (grade 0) takes back the one event of its card before it, a grade or a flag. One made here takes back
    its own review or nothing: missed are those whose review is not the last any more. What is left is sorted
    by when it was made, ties kept in that order; a review whose time does not parse is left out. A grade ends a
@@ -133,7 +133,7 @@ function rvHistory(log: RvLogLine[]): { hist: Map<string, RvHist>; missed: RvLog
   return { hist, missed };
 }
 
-// ---- reading Brain
+// ---- reading second-brain
 interface Answer { ok: boolean; status: number; body: JsonObject }
 /* A request that has no answer by then counts as failed: the next read and the outbox wait for it. */
 const ANSWER_MAX = 60 * 1000;
@@ -145,16 +145,16 @@ async function rvGet(path: string): Promise<Answer> {
     return { ok: r.ok, status: r.status, body };
   } catch { return { ok: false, status: 0, body: {} }; }
 }
-/* Why an answer is not Brain's data, in a sentence. */
+/* Why an answer is not second-brain's data, in a sentence. */
 function rvWhy(a: Answer, doing = 'read'): string {
   const said = typeof a.body.error === 'string' ? a.body.error : '';
   if (!a.status) return 'Workbench cannot be reached';
   if (a.body.code) return said;
-  return `Brain cannot be ${doing} (${said || 'HTTP ' + a.status})`;
+  return `second-brain cannot be ${doing} (${said || 'HTTP ' + a.status})`;
 }
 const text = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '');
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
-/* A Brain card as the view's card, or null for one that is not active. A reverse card is shown as basic; type and
+/* A second-brain card as the view's card, or null for one that is not active. A reverse card is shown as basic; type and
    pen are basic cards that set the default answer mode. */
 function rvCardFrom(x: unknown): RvCard | null {
   if (!x || typeof x !== 'object') return null;
@@ -167,7 +167,7 @@ function rvCardFrom(x: unknown): RvCard | null {
   if (kind === 'cloze' && Number.isInteger(n) && n > 0) card.cloze = n;
   return card;
 }
-/* Brain's cursors are digit strings, compared as numbers ('0009' is before '10'). */
+/* second-brain's cursors are digit strings, compared as numbers ('0009' is before '10'). */
 const cursorCmp = (a: string, b: string) => { const x = BigInt(a), y = BigInt(b); return x < y ? -1 : x > y ? 1 : 0; };
 const isCursor = (v: unknown) => (typeof v === 'string' && /^\d+$/.test(v)) || (Number.isSafeInteger(v) && (v as number) >= 0);
 const reviewFrom = (x: unknown): RvLogLine | null => {
@@ -181,12 +181,12 @@ const reviewFrom = (x: unknown): RvLogLine | null => {
   if (typeof r.received_at === 'string') line.received_at = r.received_at;
   return line;
 };
-/* The reviews Brain has, by cursor (as a number); the next page starts after `after`. */
+/* The reviews second-brain has, by cursor (as a number); the next page starts after `after`. */
 const confirmed = new Map<string, RvLogLine>();
 const confirm = (r: RvLogLine) => confirmed.set(BigInt(r.cursor!).toString(), r);
 let after = '0';
 const PAGE = 200;
-/* Reads Brain's reviews after the last cursor, page by page: '' when the log is read to its end, else why not. */
+/* Reads second-brain's reviews after the last cursor, page by page: '' when the log is read to its end, else why not. */
 async function rvReadOn(): Promise<string> {
   for (;;) {
     const a = await rvGet(`/api/reviews?after=${after}&limit=${PAGE}`);
@@ -195,7 +195,7 @@ async function rvReadOn(): Promise<string> {
     for (const x of rows) { const r = reviewFrom(x); if (r?.cursor) confirm(r); }
     if (!rows.length) return '';
     const next = a.body.cursor;
-    if (!isCursor(next) || cursorCmp(String(next), after) <= 0) return `Brain's review list did not move past cursor ${after}`;
+    if (!isCursor(next) || cursorCmp(String(next), after) <= 0) return `second-brain's review list did not move past cursor ${after}`;
     after = String(next);
     if (rows.length < PAGE) return '';
   }
@@ -208,7 +208,7 @@ function rvReadReviews(): Promise<string> {
   return read;
 }
 
-// ---- reviews waiting to send: kept in this browser until Brain has them
+// ---- reviews waiting to send: kept in this browser until second-brain has them
 /* Each review waiting to send is its own localStorage entry, so tabs never write over each other's; q orders them as
    made. One the browser cannot store is kept in this page only, and said to be. */
 interface Queued { line: RvLogLine; q: number }
@@ -242,15 +242,15 @@ function outboxRemove(ids: Iterable<string>) {
     try { localStorage.removeItem(OUTBOX() + id); } catch { /* no storage here */ }
   }
 }
-/* Reviews Brain took whose answer had no cursor: shown until a read brings them. */
+/* Reviews second-brain took whose answer had no cursor: shown until a read brings them. */
 const sent: RvLogLine[] = [];
-/* What Brain takes: its own fields only. */
+/* What second-brain takes: its own fields only. */
 const wire = (r: RvLogLine) => { const { cursor: _cursor, received_at: _received, undoes: _undoes, ...fields } = r; return fields; };
 const rvName = (id: string) => { const card = RV.cards.find(c => c.id === id); return card ? card.title || card.front : id; };
 /* The undos whose review is not the last of its card, as the last rebuild found them. */
 let missed: RvLogLine[] = [];
-/* The log in the order Brain received it: Brain's reviews by cursor, then those Brain took without a cursor, then
-   those waiting here, each id once. A waiting review Brain's log already has leaves the outbox. */
+/* The log in the order second-brain received it: second-brain's reviews by cursor, then those second-brain took without a cursor, then
+   those waiting here, each id once. A waiting review second-brain's log already has leaves the outbox. */
 function rvRebuild() {
   const have = new Set([...confirmed.values()].map(r => r.id));
   outbox = outboxList();
@@ -270,7 +270,7 @@ function rvRebuild() {
 }
 /* The waiting undos of grades made in this tab: Done counts such a grade again when its undo is dropped. */
 const undone = new Set<string>();
-/* Drops each waiting undo whose review is not the last of its card any more: Brain would take back the later one. Only
+/* Drops each waiting undo whose review is not the last of its card any more: second-brain would take back the later one. Only
    for a log that was just read to its end; had are the reviews that waited before that read, and no other is judged.
    Gives those of had that can go now: not the undo whose review another tab sent meanwhile. */
 function rvDropLate(had: Set<string>): Set<string> {
@@ -316,9 +316,9 @@ function rvLater(why: string) {
   clearTimeout(retry);
   retry = setTimeout(() => { retry = undefined; void rvSend(true); }, delay);
 }
-/* Sends what waits, AT_ONCE at a time. Brain may keep a part of a batch that it then refuses, and a review it has already comes back
-   as `existing`, so a resend is safe. A review leaves the outbox only when Brain's answer names it. Brain's undo
-   takes back the last event of its card, whoever made it: so Brain's log is read to its end just before an undo goes,
+/* Sends what waits, AT_ONCE at a time. second-brain may keep a part of a batch that it then refuses, and a review it has already comes back
+   as `existing`, so a resend is safe. A review leaves the outbox only when second-brain's answer names it. second-brain's undo
+   takes back the last event of its card, whoever made it: so second-brain's log is read to its end just before an undo goes,
    and when that fails, the undo waits and with it all that was made after it. */
 async function rvSendAll() {
   for (let read = new Set<string>();;) {   // the reviews that the last reading of the log lets go
@@ -359,11 +359,11 @@ async function rvSendAll() {
       for (const x of outbox) if (x.line.undoes && gone.has(x.line.undoes)) gone.add(x.line.id);
       outboxRemove(gone);
       RV.undo = RV.undo.filter(act => !gone.has(act.id));
-      toast(`Brain refused a review of “${rvName(bad.card)}”, so it was dropped: ${text(a.body.error)}`, 6000);
+      toast(`second-brain refused a review of “${rvName(bad.card)}”, so it was dropped: ${text(a.body.error)}`, 6000);
       rvChanged(); continue;
     }
     if (unconfirmed || !a.status || [502, 503, 504].includes(a.status)) {
-      rvLater(unconfirmed ? 'Brain\'s answer did not confirm them' : rvWhy(a, 'written'));
+      rvLater(unconfirmed ? 'second-brain\'s answer did not confirm them' : rvWhy(a, 'written'));
       return;
     }
     // A refusal of the whole request: kept, and tried again on the next grade, load or reconnection.
@@ -371,7 +371,7 @@ async function rvSendAll() {
     return;
   }
 }
-/* A review made here: on the screen at once, then to Brain. */
+/* A review made here: on the screen at once, then to second-brain. */
 function rvRecord(line: Omit<RvLogLine, 'id' | 'reviewed_at'>): string {
   const id = crypto.randomUUID();
   outboxAdd({ id, reviewed_at: new Date().toISOString(), ...line });
@@ -430,7 +430,7 @@ function rvLoad(force = false) {
   if (!RV.loaded || force) loading = rvFetch().finally(() => { loading = undefined; });
   return loading;
 }
-/* Cards and decks whole; reviews from where the last read stopped. A part Brain did not give keeps what the view had. */
+/* Cards and decks whole; reviews from where the last read stopped. A part second-brain did not give keeps what the view had. */
 async function rvFetch() {
   const [c, d] = await Promise.all([rvGet('/api/cards'), rvGet('/api/decks')]);
   let problem = '';
@@ -451,7 +451,7 @@ async function rvFetch() {
   rvDeckPicker();
   void rvSend(true);
 }
-/* The cards of a deck, and those to review now in Brain's order: learning cards, the longest due first; then reviews,
+/* The cards of a deck, and those to review now in second-brain's order: learning cards, the longest due first; then reviews,
    the most days late for their interval first and of those due today the shortest interval; then new cards by id. */
 export function rvQueue(deck = RV.deck) {
   const now = Date.now(), today = FSRS.dayOf(now);
@@ -483,10 +483,10 @@ function rvCloze(c: RvCard, show: boolean): DocumentFragment {
 }
 /* The empty box: why there is nothing to review. */
 function rvDoneText() {
-  const [head, hint] = RV.cards.length && RV.history ? [`Brain's review history cannot be read, so grading is off: ${RV.history}`, 'Reload to try again.']
+  const [head, hint] = RV.cards.length && RV.history ? [`second-brain's review history cannot be read, so grading is off: ${RV.history}`, 'Reload to try again.']
     : RV.cards.length ? ['Nothing due in this deck.', 'Grade a few cards Again to see them return, or move the retention slider.']
     : RV.problem ? [RV.problem, 'Reload to try again.']
-      : ['There are no flashcards in Brain.', 'Add a record with the tag flashcard and with front and back to Brain, then reload.'];
+      : ['There are no flashcards in second-brain.', 'Add a record with the tag flashcard and with front and back to second-brain, then reload.'];
   $('#rv-done-head')!.textContent = head; $('#rv-done-hint')!.textContent = hint;
 }
 /* With nothing on the screen, the next card is shown when it comes due. The wait is a minute at most, since a timer
@@ -519,7 +519,7 @@ export async function renderReview(preserve = false, reload = false, deck?: stri
   const q = rvQueue();
   rvCounts(q);
   $('#rv-source')!.textContent = !RV.cards.length && RV.problem ? RV.problem
-    : `Brain · ${RV.cards.length} card${RV.cards.length === 1 ? '' : 's'}${[RV.problem, RV.history].filter(Boolean).map(x => ` · ${x}`).join('')}`;
+    : `second-brain · ${RV.cards.length} card${RV.cards.length === 1 ? '' : 's'}${[RV.problem, RV.history].filter(Boolean).map(x => ` · ${x}`).join('')}`;
   rvShowPending();
   const arrived = nav !== shownVisit; shownVisit = nav;
   const previous = RV.cur, wanted = preferredCard ?? previous?.id;
@@ -550,7 +550,7 @@ export async function renderReview(preserve = false, reload = false, deck?: stri
   rvResumeClock();
   rvWait();
   if (missingDeck) throw new Error('No single review deck named ' + deck);
-  // Not where the card on the screen is only drawn again, as after Brain's answer to a grade.
+  // Not where the card on the screen is only drawn again, as after second-brain's answer to a grade.
   if (c && (!same || arrived) && RV.mode === 'type' && !RV.revealed && focus === viewFocusIntent && document.activeElement === $('#v-review')) {
     $('#rv-typein')!.focus({ preventScroll: true });
   }
@@ -596,7 +596,7 @@ export async function rvGrade(g: number) {
   rvAct({ card: c.id, grade: g, duration_ms: Math.round(ms), mode: RV.mode });
   RV.done++; rvClearEntry(); void renderReview();
 }
-/* Brain's undo takes back the last event of a card, whoever made it: so only while that is the act to undo. */
+/* second-brain's undo takes back the last event of a card, whoever made it: so only while that is the act to undo. */
 function rvUndo() {
   const act = RV.undo.at(-1);
   if (RV.history || !act) return;
@@ -677,8 +677,8 @@ export function mountReview({ commands, signal, onDispose, open }: ViewContext) 
   button('#rv-suspend', 'wb-review-suspend', 'suspend the current card', () => rvFlag(-1), 's');
   button('#rv-bury', 'wb-review-bury', 'bury the current card', () => rvFlag(-2), 'b');
   button('#rv-ask', 'wb-review-ask', 'ask the assistant about the current card', rvAsk, '?');
-  button('#rv-reload', 'wb-review-reload', 'reload cards and reviews from Brain', rvReload, 'r');
-  button('#rv-open', 'wb-review-open-source', 'open the Brain record of the current card', () => {
+  button('#rv-reload', 'wb-review-reload', 'reload cards and reviews from second-brain', rvReload, 'r');
+  button('#rv-open', 'wb-review-open-source', 'open the second-brain record of the current card', () => {
     if (RV.cur) return open('records', { kind: 'brain', id: RV.cur.id });
   }, 'o');
   commands.register('wb-review-deck', 'Review: select a deck', id => open('review', { kind: 'deck', id }), { string: 'Review deck: ', initial: () => RV.deck }, undefined, 'review');
@@ -694,7 +694,7 @@ async function rvAsk() {
   catch (e) { box.textContent = `Assistant unavailable (${e?.code || 'error'}).`; }
 }
 export function registerReview(): void {
-  // Reviews left from an earlier page go to Brain now, and whenever the browser is back online.
+  // Reviews left from an earlier page go to second-brain now, and whenever the browser is back online.
   window.addEventListener('online', () => void rvSend(true));
   if (outboxList().length) void rvSend(true);
   AGENT_TOOLS.push(
@@ -702,7 +702,7 @@ export function registerReview(): void {
       inputSchema: { type: 'object', properties: { deck: { type: 'string' }, limit: { type: 'number' } } },
       run: async ({ deck, limit }: { deck?: string; limit?: number }) => {
         await rvLoad();
-        if (RV.history) return `Brain's review history cannot be read: ${RV.history}`;
+        if (RV.history) return `second-brain's review history cannot be read: ${RV.history}`;
         const id = deck ? rvDeckId(deck) : ALL;
         if (id === undefined) return `no single deck named ${deck}`;
         const q = rvQueue(id).dueNow.slice(0, +limit! || 20);

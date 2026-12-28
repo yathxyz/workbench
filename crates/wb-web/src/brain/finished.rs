@@ -1,5 +1,5 @@
 //! The sessions that finished and whose closing record the owner has not read (design
-//! F-A57). Brain keeps the records, and that they were read; of a session that ended
+//! F-A57). second-brain keeps the records, and that they were read; of a session that ended
 //! without one this server keeps that its owner has seen it.
 
 use std::path::Path;
@@ -55,7 +55,7 @@ struct Finished {
     #[serde(flatten)]
     told: closing::Told,
     text: String,
-    /// The record is not in Brain, which has only that the session finished.
+    /// The record is not in second-brain, which has only that the session finished.
     apart: bool,
 }
 
@@ -145,7 +145,7 @@ async fn seen(
         }
         let read = brain.set(&id, base, json!({"seen": now()})).await;
         if text.is_some() {
-            read.map_err(|_| conflict("It goes on with your text, but Brain did not take that you have read its record"))?;
+            read.map_err(|_| conflict("It goes on with your text, but second-brain did not take that you have read its record"))?;
         } else {
             read?;
         }

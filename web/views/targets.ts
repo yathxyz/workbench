@@ -86,7 +86,7 @@ export function targetKind(target: JsonObject): string {
   }
   for (const key of schema) if (!key.endsWith('?') && !Object.hasOwn(target, key)) throw new Error(`Missing ${target.kind} field: ${key}`);
   if ((target.kind === 'brain' || target.kind === 'held-note') && !validBrainId(target.id))
-    throw new Error('Expected the full Brain record ID.');
+    throw new Error('Expected the full second-brain record ID.');
   if (target.kind === 'agent-tree' && !/^[\w-]+$/.test(target.id as string) && !readNumber(target.id as string)) throw new Error('Invalid observed session ID.');
   if (target.kind === 'org-id' && !validOrgId(target.id)) throw new Error('Invalid Org identifier.');
   if (target.kind === 'markdown-id' && !validMarkdownId(target.id)) throw new Error('Invalid Markdown identifier.');

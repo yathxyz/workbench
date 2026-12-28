@@ -27,7 +27,7 @@ const list = (): Row[] => [
   ...Object.values(OBS).filter(o => o.lost).map(o => ({ id: o.id, at: o.endedAt || o.lastAt, number: o.number || '', name: o.title, last: o.lastMessage || '' })),
 ].sort((a, b) => b.at - a.at);
 
-/** Asks for the list; the page does so once it knows whether there is a Brain. */
+/** Asks for the list; the page does so once it knows whether there is a second-brain. */
 export async function finishedLoad(): Promise<void> {
   if (!INFO?.brain) return;
   const turn = ++asked;

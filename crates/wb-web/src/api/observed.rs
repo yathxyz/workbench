@@ -140,7 +140,7 @@ struct Declared {
     text: String,
     /// The number of the agent it waits for.
     agent: Option<String>,
-    /// The task in Brain it waits for.
+    /// The task in second-brain it waits for.
     task: Option<String>,
 }
 
@@ -200,10 +200,11 @@ async fn declare(
 async fn open_task(api: &ApiState, name: &str) -> Result<String, ApiError> {
     let no = |message: String| ApiError::new(StatusCode::CONFLICT, message);
     let brain = api.app.brain.as_ref();
-    let brain = brain.ok_or_else(|| no("Workbench has no Brain to look for a task".into()))?;
+    let brain =
+        brain.ok_or_else(|| no("Workbench has no second-brain to look for a task".into()))?;
     let task = (brain.task(name).await)
-        .map_err(|_| no("Brain does not answer: say it in words instead".into()))?;
-    let task = task.ok_or_else(|| no(format!("Workbench sees no task {name} in Brain")))?;
+        .map_err(|_| no("second-brain does not answer: say it in words instead".into()))?;
+    let task = task.ok_or_else(|| no(format!("Workbench sees no task {name} in second-brain")))?;
     match task.is {
         TaskIs::Open => Ok(task.id),
         TaskIs::Done => Err(no("the task is done: look, and go on".into())),

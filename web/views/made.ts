@@ -133,7 +133,7 @@ export function madeShown(box: HTMLElement): void {
     rows.setAttribute('role', 'list'); rows.append(...of.map(row));
     group.append(el('summary', '', `${wordOf(state)} (${of.length})`), rows); list.append(group);
   }
-  if (!made.length) list.append(el('p', 'muted', failure || 'No page or build is noted in Brain.'));
+  if (!made.length) list.append(el('p', 'muted', failure || 'No page or build is noted in second-brain.'));
   refill(box, back, head, list);
 }
 
@@ -142,7 +142,7 @@ async function settle({ id, base, question }: Made, answer?: 'answered' | 'not n
   busy.add(id); paint();
   try {
     await brainClient.seen(id, base, answer && { answered: { question, answer } });
-    if (answer === 'answered') toast('Noted. Brain keeps that you answered, not the answer itself.');
+    if (answer === 'answered') toast('Noted. second-brain keeps that you answered, not the answer itself.');
   } catch (e) { toast((e as Error).message, 12000); }
   // Its buttons rest until the list is read again: this one is old.
   await madeLoad();
