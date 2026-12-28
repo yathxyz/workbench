@@ -769,7 +769,8 @@ export function mountTasks(context: ViewContext): void {
 
 async function brainSubmitQuick() {
   const value = brainQuick.value, text = value.trim();
-  if (!text || BT.writing) return;
+  if (!text) return;
+  if (BT.writing) { toast('The save before this one is still under way. Try again in a moment.'); return; }
   const fields = brainQuickFields(text);
   if (!fields) { brainTaskEdit(null, value, 'Could not read the capture suffix. Use the date and tag fields.'); return; }
   if (await brainTaskWrite(null, fields) === null && brainQuick.value === value) brainQuick.value = '';

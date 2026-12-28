@@ -40,6 +40,7 @@ export async function unseenLoad(): Promise<void> {
 
 async function open(): Promise<void> {
   const mine: NonNullable<typeof shown> = { rows: [], mark: null, words: 'Reading…' };
+  void unseenLoad(); // The count beside it is as new as this list.
   closeNote(); closeMade(); shown = mine; $('#v-agents')!.classList.add('detail-open'); paint();
   try {
     const mark = await brainClient.mark(), rows = new Map<string, Row>(), read = new Set<string>();
