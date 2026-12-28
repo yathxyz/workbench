@@ -1,3 +1,4 @@
+import type { Request } from 'playwright-core';
 import { ORIGIN, newDaemonPage } from '../daemon.mts';
 import { withRecordService } from '../record-service.mts';
 import { check, section } from '../shared.mts';
@@ -5,8 +6,10 @@ import { check, section } from '../shared.mts';
 await section('Workbench held note drafts, strict saves and conflicts', () => withRecordService(async f => {
   const p = await newDaemonPage({ isolated: true });
   const { held, otherHeld } = f;
-  const heldPath = (id: string) => `${ORIGIN}/api/brain/held-notes/${id}`;
-  const patch = (id: string) => p.waitForResponse(r => r.url() === heldPath(id) && r.request().method() === 'PATCH');
+  const saveURL = ORIGIN + '/api/brain/save', saves = (id: string) => (r: Request) => r.url() === saveURL && r.postDataJSON().ref === id;
+  const answered = (id: string) => p.waitForResponse(r => saves(id)(r.request()));
+  /* How often Brain took a save of one of them from Workbench. */
+  const taken = () => [held, otherHeld].flatMap(note => [note, ...note.versions]).filter(note => note.changed_by === 'workbench').length;
   const detail = p.locator('#records-detail');
   const editor = detail.locator('.held-note-editor');
   const frame = editor.locator('.held-note-frame .edwin-frame');
@@ -47,25 +50,25 @@ await section('Workbench held note drafts, strict saves and conflicts', () => wi
     await p.waitForFunction(() => window.__canvas?.BOOTED);
     await open(held.id);
     const literal = '<img data-held-literal src="/do-not-open-held-note">\n(display "never evaluate held text")\n';
-    const draftA = held.body + literal, draftB = otherHeld.body + 'Draft unique to the second note.\n';
+    const draftA = held.body.text + literal, draftB = otherHeld.body.text + 'Draft unique to the second note.\n';
     check('Held note body opens in a local Edwin frame with no file editing connection',
-      await body() === held.body && await save.isDisabled() && editSockets.length === 0);
+      await body() === held.body.text && await save.isDisabled() && editSockets.length === 0);
     await append(literal); await waitBody(draftA);
     const retired = await frame.evaluateHandle(root => window.Ed.E.frames.find(frame => frame.root === root)!.buffer);
     await open(otherHeld.id);
-    check('A second held note starts with its own body, not the previous draft', await body() === otherHeld.body);
+    check('A second held note starts with its own body, not the previous draft', await body() === otherHeld.body.text);
     check('Retargeting retires the edited Edwin buffer after parking its draft',
       await retired.evaluate(b => !window.Ed.E.buffers.includes(b)));
     await retired.dispose();
     await append('Draft unique to the second note.\n'); await waitBody(draftB);
     await open(held.id);
     const [refresh] = await Promise.all([
-      p.waitForResponse(r => r.url() === `${ORIGIN}/api/brain/records/${held.id}` && r.request().method() === 'GET'),
+      p.waitForResponse(r => r.url().startsWith(`${ORIGIN}/api/brain/show/${held.id}?`)),
       p.getByRole('button', { name: 'Refresh', exact: true }).click(),
     ]);
     await refresh.finished();
     check('Retarget and refresh recover the original draft without saving or interpreting its text',
-      await body() === draftA && !await editor.locator('[data-held-literal]').count() && !f.noteWrites.length &&
+      await body() === draftA && !await editor.locator('[data-held-literal]').count() && !f.saves.length &&
       !requests.some(r => r.endsWith('/do-not-open-held-note')));
     await input.focus();
     const refused = await p.evaluate(async () => {
@@ -81,21 +84,20 @@ await section('Workbench held note drafts, strict saves and conflicts', () => wi
     check('Native eval and file-write commands cannot execute or export the held buffer', refused);
 
     const remote = 'The server edited this independently.\n';
-    f.externalNote(held.id, remote);
-    const [stale] = await Promise.all([patch(held.id), save.click()]);
+    f.edit(held.id, { text: remote });
+    const [stale] = await Promise.all([answered(held.id), save.click()]);
     await conflict.waitFor({ state: 'visible' });
     check('A stale save shows both the unchanged draft and the current server body, with no overwrite',
-      stale.status() === 409 && held.body === remote && await body() === draftA &&
-      await conflict.locator('pre').textContent() === remote && await save.isDisabled() && f.noteWrites.length === 0);
+      stale.status() === 409 && held.body.text === remote && await body() === draftA &&
+      await conflict.locator('pre').textContent() === remote && await save.isDisabled() && taken() === 0);
     await conflict.getByRole('button', { name: 'Keep draft on latest revision' }).click();
-    const latestRevision = held.revision;
+    const latest = held.change;
     check('Keeping a draft on the latest revision does not write until Save is requested',
-      !await conflict.isVisible() && await save.isEnabled() && held.body === remote && f.noteWrites.length === 0);
+      !await conflict.isVisible() && await save.isEnabled() && held.body.text === remote && f.saves.length === 1);
 
     // A native buffer switch within the same frame must not make its C-x C-s
     // save either the unrelated buffer or the draft underneath it.
     await input.focus();
-    const patchesBeforeSwitch = requests.filter(r => r.startsWith('PATCH /api/brain/held-notes/')).length;
     await p.evaluate(() => {
       const local = window.L.call('get-buffer-create', [' *unrelated 8160*']) as EdwinBuffer;
       local.text = 'Not the held note';
@@ -104,29 +106,32 @@ await section('Workbench held note drafts, strict saves and conflicts', () => wi
     await p.keyboard.press('Control+x'); await p.keyboard.press('Control+s');
     await p.waitForFunction(() => !window.Ed.E.pendingKeys);
     check('C-x C-s in a displaced held frame does not save the selected buffer or the parked draft',
-      !f.noteWrites.length && requests.filter(r => r.startsWith('PATCH /api/brain/held-notes/')).length === patchesBeforeSwitch &&
+      requests.filter(r => r === 'POST /api/brain/save').length === 1 &&
       !((await frame.locator('.ed-echo').textContent()) ?? '').includes('File to save in'));
     await open(otherHeld.id); await open(held.id);
     check('Editor recovers the held draft after an ordinary native buffer switch', await body() === draftA);
     await input.focus();
-    const [saved] = await Promise.all([patch(held.id), (async () => {
+    const [saved] = await Promise.all([answered(held.id), (async () => {
       await p.keyboard.press('Control+x'); await p.keyboard.press('Control+s');
     })()]);
     await status.filter({ hasText: /^Held note saved\.$/ }).waitFor();
-    const payload = saved.request().postDataJSON();
-    check('Frame-local C-x C-s saves just the literal draft body against its confirmed revision',
-      saved.ok() && held.body === draftA && f.noteWrites.length === 1 && f.noteWrites[0]?.id === held.id &&
-      Object.keys(payload).length === 2 && payload.body === draftA && payload.expect_revision === latestRevision && await save.isDisabled());
+    check('Frame-local C-x C-s saves just the literal draft text on top of the version that was read',
+      saved.ok() && held.body.text === draftA && taken() === 1 && await save.isDisabled() && saved.request().postData() === JSON.stringify({ ref: held.id, base: latest, set: { text: draftA } }), saved.request().postData());
 
     await open(otherHeld.id); await waitBody(draftB);
-    f.setNoteWritesAvailable(false);
-    const [failed] = await Promise.all([patch(otherHeld.id), save.click()]);
+    f.setAvailable(false);
+    const [failed] = await Promise.all([answered(otherHeld.id), save.click()]);
     await status.filter({ hasText: /^Held note could not be saved\. Your draft was kept\.$/ }).waitFor();
     check('Unavailable writes leave the second draft intact and the other saved note unchanged',
-      !failed.ok() && await body() === draftB && otherHeld.body !== draftB && held.body === draftA);
-    f.setNoteWritesAvailable(true);
+      !failed.ok() && await body() === draftB && otherHeld.body.text !== draftB && held.body.text === draftA);
+    f.setAvailable(true);
+    f.refusing.request = (method: string) => method === 'POST' ? 'this looks like a key or a token; nothing was saved' : undefined;
+    await Promise.all([answered(otherHeld.id), save.click()]);
+    await status.filter({ hasText: /^Held note could not be saved: this looks like a key or a token; nothing was saved\. Your draft was kept\.$/ }).waitFor();
+    check('A save that Brain refuses shows its reason and keeps the draft', await body() === draftB && await save.isEnabled());
+    f.refusing.request = undefined;
     const delivered = Promise.withResolvers<void>();
-    await p.route(heldPath(otherHeld.id), async route => {
+    await p.route(saveURL, async route => {
       try {
         const response = await route.fetch(); // Commit before the reply reaches the browser.
         delivered.resolve();
@@ -134,8 +139,8 @@ await section('Workbench held note drafts, strict saves and conflicts', () => wi
         await route.fulfill({ response });
       } catch (error) { delivered.reject(error); throw error; }
     });
-    const late = patch(otherHeld.id);
-    await Promise.all([p.waitForRequest(r => r.url() === heldPath(otherHeld.id) && r.method() === 'PATCH'), save.click()]);
+    const late = answered(otherHeld.id);
+    await Promise.all([p.waitForRequest(saves(otherHeld.id)), save.click()]);
     await delivered.promise;
     await open(held.id);
     const laterA = draftA + 'Draft after another note starts saving.\n';
@@ -146,9 +151,9 @@ await section('Workbench held note drafts, strict saves and conflicts', () => wi
     release.resolve(); await (await late).finished();
     check('A save reply delivered after retarget and hide never replaces the visible selection or draft',
       await detail.getAttribute('data-record-id') === held.id && await body() === laterA &&
-      await status.textContent() === 'Unsaved draft' && otherHeld.body === draftB &&
-      f.noteWrites.filter(write => write.id === otherHeld.id).length === 2);
+      await status.textContent() === 'Unsaved draft' && otherHeld.body.text === draftB && taken() === 2);
     await open(otherHeld.id);
+    await status.filter({ hasText: /^(Held note saved\.)?$/ }).waitFor({ state: 'attached' });
     check('After retargeting back, the second note reconciles with the committed body and is clean',
       await body() === draftB && await save.isDisabled() && !await conflict.isVisible());
 
@@ -162,6 +167,6 @@ await section('Workbench held note drafts, strict saves and conflicts', () => wi
     await confirm.getByRole('button', { name: 'Discard draft' }).click();
     await waitBody(draftA);
     check('Confirmed discard restores the saved body without issuing another write',
-      await save.isDisabled() && held.body === draftA && f.noteWrites.length === 3);
+      await save.isDisabled() && held.body.text === draftA && taken() === 2);
   } finally { release.resolve(); await p.close(); }
 }));

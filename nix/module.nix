@@ -779,19 +779,19 @@ in
         type = types.nullOr types.str;
         default = null;
         example = "https://brain.example.org/services/brain/";
-        description = "Brain HTTP(S) base URL for Tasks and Brain records. Include any upstream mount path. Use plain HTTP only on a trusted network such as WireGuard. Set together with brain.tokenFile; null disables the integration.";
+        description = "HTTP(S) base URL of the second brain, for Tasks, Records and what Agents shows of it. Include any upstream mount path. Use plain HTTP only on a trusted network such as WireGuard. Set together with brain.tokenFile; null disables the integration.";
       };
       tokenFile = mkOption {
         type = types.nullOr types.str;
         default = null;
         example = "/run/secrets/workbench-brain-token";
-        description = "Absolute path as a string (not a Nix path literal) to the Brain bearer token file, loaded into wb-web with LoadCredential. Tasks needs task access and the change feed. The journal and due flashcards that an artifact may read need a token that is not limited to tasks. Records uses only the reads and held-note edits already permitted to this token; an unavailable operation does not obtain another credential.";
+        description = "Absolute path as a string (not a Nix path literal) to the Brain bearer token file, loaded into wb-web with LoadCredential. Every signed-in user of Workbench reads and writes with this key, so what it may see and change is what they may.";
       };
       acknowledgeTokenFile = mkOption {
         type = types.nullOr types.str;
         default = null;
         example = "/run/secrets/workbench-brain-acknowledge-token";
-        description = "Absolute path as a string (not a Nix path literal) to a second Brain bearer token file, loaded into wb-web with LoadCredential and used only for what the owner alone may say: that they have read a finished session's closing record, or have seen or answered a page or build. Its client acts as the owner and may acknowledge. Null shows the records without a way to mark them as read.";
+        description = "Absolute path as a string (not a Nix path literal) to a second Brain bearer token file, loaded into wb-web with LoadCredential and used only for what the owner alone may say: that they have read a finished session's closing record, or have seen or answered a page or build, or have seen what changed. Use a key that may set only the fields `seen` and `answered`. Null shows the records without a way to mark them as read.";
       };
     };
 

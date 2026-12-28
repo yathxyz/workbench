@@ -20,19 +20,22 @@ export function closeUnseen(): void { shown = null; }
 
 const plural = (n: number) => n === 1 ? '1 change' : n + ' changes';
 /* The last changed first. Closing records are the finished agents above, which are read one by one. */
-async function part(mark: Mark, skip = 0): Promise<{ rows: Row[]; full: boolean; last: boolean }> {
-  const all = await brainClient.find({ tag: '-closing-record', gone: 1, fields: 'resolved', limit: PART, skip }), is = (r: Row) => since(r, mark.until, mark) && r.id !== mark.id;
-  return { rows: all.filter(is), full: all.length === PART, last: is(all.at(-1)!) };
+async function part(mark: Mark, skip = 0): Promise<{ rows: Row[]; more: boolean }> {
+  const all = await brainClient.find({ tag: '-closing-record', gone: 1, fields: 'resolved', limit: PART, skip });
+  // An answer moves up with what it answers, however old it is; only one that stands where its own change put it ends the list.
+  const old = all.some(r => r.change === r.base && !since(r, mark.until, { ...mark, by: [] }));
+  return { rows: all.filter(r => since(r, mark.until, mark) && r.id !== mark.id), more: all.length === PART && !old };
 }
 
 export async function unseenLoad(): Promise<void> {
   if (!INFO?.brain) return;
   const turn = ++asked, mark = await brainClient.mark().catch(() => null), box = $('#mesh-unseen')!;
   if (!mark?.id) { if (turn === asked && mark) box.hidden = true; return; }
-  const found = await part(mark).catch(() => null);
+  let found = await part(mark).catch(() => null);
+  for (let skip = PART; found?.more && !found.rows.length; skip += PART) found = await part(mark, skip).catch(() => null);
   if (turn !== asked || !found) return;
   box.hidden = !found.rows.length;
-  $('span', box)!.textContent = (found.full && found.last ? found.rows.length + '+ changes' : plural(found.rows.length)) + ' in Brain not seen yet';
+  $('span', box)!.textContent = (found.more ? found.rows.length + '+ changes' : plural(found.rows.length)) + ' in Brain not seen yet';
 }
 
 async function open(): Promise<void> {
@@ -40,12 +43,11 @@ async function open(): Promise<void> {
   closeNote(); closeMade(); shown = mine; $('#v-agents')!.classList.add('detail-open'); paint();
   try {
     const mark = await brainClient.mark(), rows = new Map<string, Row>();
-    // An answer moves up in this order with what it answers, so older ones may stand between.
     for (let skip = 0; ; skip += PART) {
       const found = await part(mark, skip);
       for (const r of found.rows) rows.set(r.id, r);
       mine.rows = [...rows.values()];
-      if (!found.full || !found.rows.length) break;
+      if (!found.more) break;
     }
     mine.mark = mark; mine.words = plural(rows.size) + ' not seen yet';
   } catch (e) { mine.words = 'This list is not complete: ' + (e as Error).message; }

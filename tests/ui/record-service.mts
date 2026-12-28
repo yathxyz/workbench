@@ -5,6 +5,12 @@ import { startBrain } from './brain.mts';
 import { ORIGIN, harnessCtl } from './daemon.mts';
 import { TMP } from './shared.mts';
 
+/** Whether Records or the backlinks ask this. Agents reads lists of its own on every board (N115). */
+export const ofRecords = (address: string): boolean => {
+  const { pathname, searchParams } = new URL(address);
+  return pathname.includes('/api/brain/show/') || pathname.endsWith('/api/brain/find') && searchParams.get('cut') === '240';
+};
+
 // Exercise the real Workbench proxy and its credential loader; the only upstream
 // is this section's loopback fixture. Never borrow the developer's Brain config.
 export async function withRecordService(run: (f: Awaited<ReturnType<typeof startBrain>>) => Promise<void>): Promise<void> {

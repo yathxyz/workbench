@@ -1,13 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { idOf, type Doc } from '../brain.mts';
 import { H, dpage } from '../daemon.mts';
-import { withRecordService } from '../record-service.mts';
+import { ofRecords, withRecordService } from '../record-service.mts';
 import { check, section, until } from '../shared.mts';
 
 await section('Following Brain backlinks belongs to the chosen note frame', () => withRecordService(async brain => {
   const dir = fs.mkdtempSync(path.join(H.notesDir, 'backlink-headings-'));
   const filename = path.join(dir, 'notes.org'), file = path.relative(H.notesDir, filename);
-  const first = brain.record.id, second = brain.imported.identifiers[0]!.value;
+  const first = brain.record.id, second = idOf(0x8156);
   const heading = (name: string, id: string) => `* ${name}\n:PROPERTIES:\n:ID: ${id}\n:END:\n${name} text\n`;
   const text = heading('First', first) + heading('Second', second);
   fs.writeFileSync(filename, text);
@@ -15,11 +16,8 @@ await section('Following Brain backlinks belongs to the chosen note frame', () =
   try {
     await p.waitForFunction(() => window.__perf?.frame?.online);
     await p.clock.install();
-    const reads: URL[] = [];
-    p.on('request', r => {
-      const url = new URL(r.url());
-      if (/\/api\/brain\/(?:records|held-notes)(?:\/|$)/.test(url.pathname)) reads.push(url);
-    });
+    const reads: string[] = [], shows = '/api/brain/show/';
+    p.on('request', r => { if (ofRecords(r.url())) reads.push(decodeURIComponent(new URL(r.url()).pathname.split(shows)[1] ?? 'a list')); });
     const visit = (pos: number) => p.evaluate(({ file, pos }) => window.__canvas.openView('editor', { kind: 'file', path: file, pos }), { file, pos });
     await visit(text.indexOf('First text'));
     const frame = p.locator('#ed-host .edwin-frame'), panel = p.locator('#ed-brain-links');
@@ -29,13 +27,13 @@ await section('Following Brain backlinks belongs to the chosen note frame', () =
     await p.keyboard.press('Control+c'); await p.keyboard.press('w'); await p.keyboard.press('b');
     const row = panel.getByRole('button', { name: /Records café/ }); await row.waitFor();
     check('The note key follows its heading ID, renders inbound titles literally and stays in the text frame',
-      reads.at(-1)?.searchParams.get('value') === first && !await panel.locator('img').count() &&
+      reads.at(-1) === 'org-id:' + first && !await panel.locator('img').count() &&
       await frame.evaluate(root => root.contains(document.activeElement)));
     const move = (pos: number) => frame.evaluate((root, n) => window.Ed.E.frames.find(f => f.root === root)!.setPoint(n), pos);
     await move(text.indexOf('Second text'));
     await panel.getByText('No incoming links.').waitFor();
     check('The same frame follows point into another heading without visiting a file or a record',
-      reads.at(-1)?.searchParams.get('value') === second && !await row.count() && await frame.isVisible());
+      reads.at(-1) === 'org-id:' + second && !await row.count() && await frame.isVisible());
     await move(text.indexOf('First text')); await row.click();
     await p.locator('#records-detail').waitFor();
     check('Only the selected inbound record opens, and leaving Editor releases the follower',
@@ -53,47 +51,50 @@ await section('Following Brain backlinks belongs to the chosen note frame', () =
       await rows.first().waitFor();
     };
     const inEditor = () => p.evaluate(() => document.body.dataset.view === 'editor');
-    const link = brain.related.links[0]!;
-    const replaceLinks = (...links: typeof link[]) => brain.related.links.splice(0, brain.related.links.length, ...links);
-    const other = { ...link, id: brain.held.id, title: 'Second private backlink' };
+    const { record, held, related } = brain, OTHER = 'Second private backlink', linkTo = `See [it](id:${related.id}).`;
+    const linked = (from: Doc, on: boolean, title = from.body.title) => brain.edit(from.id, { text: on ? linkTo : 'No link any more.', title });
     await section('A click rechecks incoming relationships even without a heading change', async () => {
-      replaceLinks(link, other);
+      linked(record, true); linked(held, true, OTHER);
       await follow();
-      replaceLinks({ ...link, forward: true }, { ...other, title: 'Current inbound title' });
+      // Turned round: now it is the note that links to the record.
+      linked(record, false); brain.edit(related.id, { text: `See [it](id:${record.id}).` });
+      linked(held, true, 'Current inbound title');
       await row.click();
       check('A removed relationship does not open its still-readable record; all remaining titles are refreshed', await until(async () =>
         await inEditor() && !await row.count() && await panel.getByRole('button', { name: 'Current inbound title' }).isVisible() &&
-        !await panel.getByText('Second private backlink').count(), 1500));
+        !await panel.getByText(OTHER).count(), 1500));
     });
     await section('Record refusal removes the previously disclosed titles', async () => {
       // The relationship is still listed, but the destination is no longer readable.
       const title = 'Previously visible destination';
-      replaceLinks({ ...link, title, id: brain.hidden.id }, other);
+      linked(held, true, title);
       await follow();
+      brain.refusing.request = (_, path) => path === '/v1/show/' + held.id ? 'this key may not read it' : undefined;
       const [refusal] = await Promise.all([
-        p.waitForResponse(r => r.url().endsWith(`/api/brain/records/${brain.hidden.id}`)),
+        p.waitForResponse(r => r.url().includes(shows + held.id)),
         panel.getByRole('button', { name: title }).click(),
       ]);
       check('A hidden destination cannot open and its title does not remain selectable', !refusal.ok() &&
-        await inEditor() && !(await panel.textContent())?.includes(title));
+        await until(async () => await inEditor() && !(await panel.textContent())?.includes(title), 1500));
+      brain.refusing.request = undefined;
     });
     await section('Stationary backlinks expire without service events and on tab return', async () => {
-      replaceLinks(link, other);
+      linked(record, true); linked(held, true, OTHER);
       await follow();
-      replaceLinks(other);
+      linked(record, false);
       await p.clock.fastForward(61_000);
       check('A stationary heading drops an incoming title when its relationship disappears', await until(async () =>
-        !await row.count() && await panel.getByRole('button', { name: other.title }).isVisible(), 1500));
+        !await row.count() && await panel.getByRole('button', { name: OTHER }).isVisible(), 1500));
       brain.setAvailable(false);
       try {
         await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
         check('Tab return clears all titles if Brain is unavailable', await until(async () =>
           await inEditor() && await panel.getByText(/unavailable/i).isVisible() &&
-          !await panel.getByText(other.title).count() && !await panel.locator('strong').count(), 1500));
+          !await panel.getByText(OTHER).count() && !await panel.locator('strong').count(), 1500));
       } finally { brain.setAvailable(true); }
     });
     await section('Native buffer departures end the backlink opt-in before redisplay', async () => {
-      replaceLinks(link);
+      linked(record, true); linked(held, false);
       const another = path.join(dir, 'other.org');
       fs.writeFileSync(another, heading('Other note', second));
       for (const change of ['buffer', 'window'] as const) {
@@ -122,14 +123,13 @@ await section('Following Brain backlinks belongs to the chosen note frame', () =
       }
     });
     for (const action of ['lookup', 'selection'] as const) await section(`A pending backlink ${action} cannot publish into a superseding visit`, async () => {
-      replaceLinks(link);
       if (action === 'selection') await follow();
       else {
         await visit(text.indexOf('First text'));
         if (await panel.isVisible()) await button.click();
       }
-      const byOrg = '**/api/brain/records/by-org-id?*', destination = `**/api/brain/records/${brain.imported.id}`;
-      const hold = async (path: string) => {
+      const byOrg = /\/api\/brain\/show\/org-id/, destination = new RegExp(shows + brain.imported.id);
+      const hold = async (path: RegExp) => {
         const gate = Promise.withResolvers<void>();
         await p.route(path, async route => { await gate.promise; await route.continue().catch(() => {}); });
         return gate.resolve;
@@ -150,23 +150,21 @@ await section('Following Brain backlinks belongs to the chosen note frame', () =
         releaseLookup(); releaseTarget(); await p.unroute(byOrg); await p.unroute(destination);
       }
     });
-    await section('Markdown backlinks use the projected note identifier and inherit it at point', async () => {
+    await section('Markdown backlinks use the note identifier and inherit it at point', async () => {
       const md = path.join(dir, 'projected.md'), body = `---\nid: file-level-note\n---\nIntroduction\n# Heading {#${first}}\n## Child\nChild text`;
       fs.writeFileSync(md, body);
       await p.evaluate(file => window.__canvas.openView('editor', { kind: 'file', path: file, pos: 0 }), path.relative(H.notesDir, md));
       await button.click();
-      await panel.getByRole('button', { name: brain.imported.title }).waitFor();
-      check('YAML id addresses the Markdown file in Brain', reads.at(-1)?.pathname.endsWith('/by-markdown-id') &&
-        reads.at(-1)?.searchParams.get('value') === 'file-level-note');
+      await panel.getByRole('button', { name: brain.imported.body.title }).waitFor();
+      check('YAML id addresses the Markdown file in Brain', reads.at(-1) === 'markdown-id:file-level-note');
       await move(body.indexOf('Child text'));
       await panel.getByText('No incoming links.').waitFor();
       check('A child inherits the Markdown heading ID, never the identically spelled Org ID or record UUID',
-        reads.at(-1)?.pathname.endsWith('/by-markdown-id') && reads.at(-1)?.searchParams.get('value') === first &&
-        await panel.getByText(brain.imported.title, { exact: true }).isVisible());
+        reads.at(-1) === 'markdown-id:' + first &&
+        await panel.getByText(brain.imported.body.title, { exact: true }).isVisible());
     });
     await section('A heavily linked heading bounds the rendered incoming list', async () => {
-      const many = Array.from({ length: 205 }, (_, i) => ({ ...link, title: `Incoming fixture ${i}`, id: `0194a000-0000-7000-8000-${i.toString(16).padStart(12, '0')}` }));
-      replaceLinks(...many);
+      for (let i = 204; i >= 0; i--) brain.add({ title: `Incoming fixture ${i}`, text: linkTo });
       await follow();
       check('An oversized heading shows a bounded list, with an explicit truncation notice', await rows.count() <= 51 &&
         /first 50|limited to 50|showing 50|more incoming/i.test(await panel.innerText()) && await panel.getByRole('button', { name: 'Incoming fixture 0', exact: true }).isVisible() &&

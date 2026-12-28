@@ -45,8 +45,8 @@ export const list = (value: unknown): string[] => (Array.isArray(value) ? value 
 /** What a record is called in a list, whatever it lacks. */
 export const titleOf = (r: { id: string; title?: string }) => r.title || r.id;
 export const confirmed = (r: Row) => r.body.confirmed === true || r.body.trust === 'owner';
-/** The text of a record is edited here if it is plain text, and no other program writes it. */
-export const editable = (r: Row) => r.place === 'document' && !r.gone && r.body.format !== 'html' && (r.body.text === undefined || typeof r.body.text === 'string');
+/** Plain text is edited here. What the owner confirmed is not: the service refuses that to the key of this page. */
+export const editable = (r: Row) => r.place === 'document' && !r.gone && r.body.confirmed == null && r.body.format !== 'html' && (r.body.text === undefined || typeof r.body.text === 'string');
 /** The text to read; of a page, the words on it. */
 export function readable(r: Row & { text?: string }): string {
   const text = r.text ?? word(r.body.text);
@@ -124,7 +124,7 @@ export const brainClient = {
   },
   async journal(date: string, to = date, signal?: AbortSignal): Promise<Row[]> {
     const of = (r: Row) => word(part(r.body.journal).date);
-    return (await this.all({ has: 'journal', full: 1 }, signal)).filter(r => of(r) >= date && of(r) <= to)
+    return (await this.all({ has: 'journal', full: 1, cut: 240 }, signal)).filter(r => of(r) >= date && of(r) <= to)
       .sort((a, b) => of(a).localeCompare(of(b)) || word(a.body.occurred_at).localeCompare(word(b.body.occurred_at)));
   },
   mark(): Promise<Mark> { return request('seen'); },

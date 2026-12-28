@@ -82,14 +82,19 @@ impl App {
     }
 }
 
-/// The task as Brain knows it: `task:` and its number or its id, or the bare id.
+/// The task as Brain knows it: its name `task:` and a number, the id, or after `task:` the end of the id.
 fn reference(task: &str) -> Option<&str> {
     let rest = task.strip_prefix("task:").unwrap_or(task);
     if rest.len() == 36 && Uuid::parse_str(rest).is_ok() {
         return Some(rest);
     }
-    let number = !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit());
-    (number && rest.len() < task.len()).then_some(task)
+    if rest.len() == task.len() || rest.is_empty() {
+        return None;
+    }
+    if rest.len() == 8 && rest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Some(rest);
+    }
+    (rest.bytes().all(|b| b.is_ascii_digit() || b == b'-')).then_some(task)
 }
 
 /// Titles the observed session `id` from its files on this host.

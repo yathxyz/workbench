@@ -1,6 +1,6 @@
 // Asks the fixture of `ui/brain.mts` and a real second brain the same, and shows where they differ.
 // For whoever changes the one or updates the other; the flake has no real one.
-// usage: node tests/brain-conform.mts URL WORKBENCH_KEY_FILE SEEN_KEY_FILE AGENT_KEY_FILE
+// usage: node tests/brain-conform.mts URL WORKBENCH_KEY_FILE SEEN_KEY_FILE
 import { readFileSync } from 'node:fs';
 import { startBrain, type Body } from './ui/brain.mts';
 
@@ -12,8 +12,8 @@ type Side = { url: string; keys: string[]; base: Map<string, number> };
 const sides: Side[] = [{ url: fixture.url, keys: ['conform', 'conform-owner'], base: new Map() }, { url: url!, keys: files.map(read), base: new Map() }];
 const NUMBERS = ['change', 'base', 'upto'];
 let start: number[] = [];
-/* Times are dates only, and numbers count from where each began. */
-const plain = (v: unknown, side: number, key = ''): unknown => Array.isArray(v) ? v.map(x => plain(x, side))
+/* Times are dates only, numbers count from where each began, and several links of one document have no order. */
+const plain = (v: any, side: number, key = ''): unknown => Array.isArray(v) ? (key === 'linked_by' ? v.toSorted((a, b) => a.id === b.id ? a.field < b.field ? -1 : 1 : 0) : v).map(x => plain(x, side))
   : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'new_tags' && k !== 'made_in').sort(([a], [b]) => a < b ? -1 : 1).map(([k, x]) => [k, plain(x, side, k)]))
   : NUMBERS.includes(key) ? Number(v) - start[side]! : typeof v === 'string' && /^\d{4}-.*T.*Z$/.test(v) ? 'time' : v;
 async function ask(side: number, path: string, body?: Body, key = 0): Promise<{ status: number; body: any }> {

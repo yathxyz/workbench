@@ -4543,14 +4543,20 @@ async fn a_hub_session_is_titled_by_its_task_then_its_agent_then_its_brief() {
     const TASK: &str = "018f0000-0000-7000-8000-00000000002a";
     let node = |Path(id): Path<String>| async move {
         match id.as_str() {
-            "task:42" => (StatusCode::OK, Json(json!({"title": "Name the workers"}))),
-            TASK => (StatusCode::OK, Json(json!({"title": "Tell them apart"}))),
+            "task:20261228-131539" | "0000002b" => (
+                StatusCode::OK,
+                Json(json!({"id": TASK, "title": "Name the workers"})),
+            ),
+            TASK => (
+                StatusCode::OK,
+                Json(json!({"id": TASK, "title": "Tell them apart"})),
+            ),
             _ => (StatusCode::NOT_FOUND, Json(json!({"error": "no node"}))),
         }
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let brain = axum::Router::new().route("/v1/nodes/{id}", get(node));
+    let brain = axum::Router::new().route("/v1/show/{id}", get(node));
     tokio::spawn(async move { axum::serve(listener, brain).await });
 
     let named = |sid: &str, task: &str, title: &str, brief: &str| {
@@ -4562,7 +4568,13 @@ async fn a_hub_session_is_titled_by_its_task_then_its_agent_then_its_brief() {
     };
     let hub = FakeHub::start();
     hub.set_sessions(vec![
-        named("number", "task:42", "Agent's title", "The brief"),
+        named(
+            "number",
+            "task:20261228-131539",
+            "Agent's title",
+            "The brief",
+        ),
+        named("end", "task:0000002b", "", "The brief"),
         named("id", &format!("task:{TASK}"), "", "The brief"),
         named("words", "Fix the flaky test", "Agent's title", ""),
         named("gone", "task:7", "Agent's title", "The brief"),
@@ -4587,7 +4599,7 @@ async fn a_hub_session_is_titled_by_its_task_then_its_agent_then_its_brief() {
     assert_eq!(post.send().await.status, 204);
 
     let want = json!({
-        "number": "Name the workers", "id": "Tell them apart", "words": "Fix the flaky test",
+        "number": "Name the workers", "end": "Name the workers", "id": "Tell them apart", "words": "Fix the flaky test",
         "gone": "Agent's title", "other": "The brief", "told": "Its first prompt",
         "bare": "claude · src",
     });
@@ -4954,19 +4966,21 @@ async fn a_task_that_is_done_wakes_the_session_that_waits_for_it() {
     let node = |Path(name): Path<String>| async move {
         let state = match name.as_str() {
             "task:20260102-030405" | TASK if DONE.load(Ordering::Relaxed) => "done",
-            "task:20260102-030405" | TASK | "018f0001" | "018f0002" => "next",
+            "task:20260102-030405" | TASK | "018f0001" => "next",
             "018f0003" => "cancelled",
             _ => return (StatusCode::NOT_FOUND, Json(json!({"error": "no node"}))),
         };
-        let kind = if name == "018f0001" { "note" } else { "task" };
-        let recur = (name == "018f0002").then_some("+1w");
-        let props = json!({"state": state, "recur": recur});
-        let node = json!({"id": TASK, "kind": kind, "props": props, "deleted_at": null});
+        let tag = if name == "018f0001" { "note" } else { "issue" };
+        let mut body = json!({"state": state});
+        if state == "done" {
+            body["resolved"] = json!("2026-01-02T03:04:05Z");
+        }
+        let node = json!({"id": TASK, "tags": [tag], "body": body});
         (StatusCode::OK, Json(node))
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let brain = axum::Router::new().route("/v1/nodes/{id}", get(node));
+    let brain = axum::Router::new().route("/v1/show/{id}", get(node));
     tokio::spawn(async move { axum::serve(listener, brain).await });
     let key = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(key.path(), "secret\n").unwrap();
@@ -4996,7 +5010,6 @@ async fn a_task_that_is_done_wakes_the_session_that_waits_for_it() {
         (json!({"task": "018f0009"}), 409, "sees no task 018f0009"),
         (json!({"task": "../x"}), 409, "sees no task"),
         (json!({"task": "018f0001"}), 409, "sees no task"),
-        (json!({"task": "018f0002"}), 409, "repeats"),
         (json!({"task": "018f0003"}), 409, "was cancelled"),
         (
             json!({"task": "018f0001", "agent": "1"}),
