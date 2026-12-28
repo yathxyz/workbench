@@ -25,7 +25,7 @@ await section('N115 pages and builds that agents made, by state', () => withReco
   /* Rewrites what it asks, as the agent that made it does. */
   const asks = (question: string) => brain.edit(maps.id, { artifact: { ...maps.body.artifact, judged: { state: 'waits', question } } });
   /* What the page told Brain for the owner, refused or not. */
-  const told = () => brain.saves.filter(s => s.by === 'workbench-seen').map(s => s.save);
+  const told = () => brain.saves.filter(s => s.by === 'seen').map(s => s.save);
   const page = await dpage(true, { isolated: true });
   const texts = (box: string) => page.$$eval(box + ' .made', SAYS);
   const inBox = (n: number) => `#mesh-made .made[data-id="${id(n)}"]`, press = (sel: string, command: string) => page.click(`${sel} [data-command="${command}"]`);

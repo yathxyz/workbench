@@ -9,7 +9,7 @@ await section('Workbench held note drafts, strict saves and conflicts', () => wi
   const saveURL = ORIGIN + '/api/brain/save', saves = (id: string) => (r: Request) => r.url() === saveURL && r.postDataJSON().ref === id;
   const answered = (id: string) => p.waitForResponse(r => saves(id)(r.request()));
   /* How often Brain took a save of one of them from Workbench. */
-  const taken = () => [held, otherHeld].flatMap(note => [note, ...note.versions]).filter(note => note.changed_by === 'workbench').length;
+  const taken = () => [held, otherHeld].flatMap(note => [note, ...note.versions]).filter(note => note.changed_by === 'owner').length;
   const detail = p.locator('#records-detail');
   const editor = detail.locator('.held-note-editor');
   const frame = editor.locator('.held-note-frame .edwin-frame');

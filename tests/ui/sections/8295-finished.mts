@@ -75,7 +75,7 @@ await section('N87 finished agents wait for their owner to read them', () => wit
     await press();
     await settled(2);
     const last = brain.saves.at(-1)!;
-    check('N87: “Seen” tells Brain with the key of the owner, and the row and its open record go', last.by === 'workbench-seen' && Object.keys(last.save.set).join() === 'seen' && Math.abs(Date.now() - Date.parse(harbour.body.seen)) < 600000 && unread() === 1 && !await page.$('#mesh-detail .fin-note'), JSON.stringify(last));
+    check('N87: “Seen” tells Brain with the key of the owner, and the row and its open record go', last.by === 'seen' && Object.keys(last.save.set).join() === 'seen' && Math.abs(Date.now() - Date.parse(harbour.body.seen)) < 600000 && unread() === 1 && !await page.$('#mesh-detail .fin-note'), JSON.stringify(last));
     brain.edit(id, { text: record(summary + '\n- Not done: the spring depths.', 'Nothing') });
     await again();
     check('N87: one that was read comes back when it is written again', await reads('the spring depths') && (await rows()).length === 3);

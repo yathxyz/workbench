@@ -11,7 +11,7 @@ export type Doc = State & { id: string; place: string; at?: string; text?: strin
 type Made = { id?: string; by?: string; at?: string; gone?: boolean; place?: string; address?: string; text?: string };
 
 const DAY = 86400000;
-const ASIDE = ['message', 'session', 'log', 'agent', 'person', 'process'];
+const ASIDE = ['message', 'session', 'log', 'agent', 'person', 'process', 'card-review'];
 /** A tag that hides, which the key of Workbench sees; and one that it does not. */
 export const PRIVATE = 'prv', SECRET = 'log';
 export const UNSAFE_TITLE = '<img data-brain-probe src=x> literal title';
@@ -43,7 +43,8 @@ const cutTo = (body: Body, n: number): { body: Body; cut?: true } => n > 0 && ty
   ? { body: { ...body, text: [...body.text].slice(0, n).join('') }, cut: true } : { body };
 
 export async function startBrain(token: string, loopback: string) {
-  const ownerToken = token + '-owner', keys: Record<string, { name: string; may?: string[] }> = { [token]: { name: 'workbench' }, [ownerToken]: { name: 'workbench-seen', may: ['seen', 'answered'] } };
+  /* Both in the name of the owner, so what the owner confirmed can be edited and text of their own stays seen. */
+  const ownerToken = token + '-owner', keys: Record<string, { may?: string[] }> = { [token]: {}, [ownerToken]: { may: ['seen', 'answered'] } };
   const docs = new Map<string, Doc>(), misses: string[] = [];
   const log: { method: string; path: string; query: URLSearchParams }[] = [];
   /** What was asked to be saved, refused or not, and by which key. */
@@ -149,7 +150,7 @@ export async function startBrain(token: string, loopback: string) {
       : fields ? { ...row(d), body: Object.fromEntries(Object.entries(d.body).filter(([f]) => fields.includes(f))) }
       : query.get('full') ? { ...row(d), ...cutTo(d.body, Number(query.get('cut') ?? 0)) } : row(d));
   }
-  function save(by: { name: string; may?: string[] }, r: Body) {
+  function save(by: { may?: string[] }, r: Body) {
     if (by.may && !Object.keys(r.set ?? {}).length) throw new Refusal(403, 'this key may not write documents');
     if (by.may && !(Object.keys(r.set!).every(f => by.may!.includes(f)))) throw new Refusal(403, `this key only sets [${by.may.map(f => JSON.stringify(f)).join(' ')}]`);
     if ((r.body === undefined) === (r.set === undefined) || r.id && r.ref || r.set && !r.ref) throw new Refusal(400, 'give body for a new document, ref, base and body to replace one, or ref and set to change fields');
@@ -164,11 +165,9 @@ export async function startBrain(token: string, loopback: string) {
     for (const f of ['text', 'title']) if (body[f] !== undefined && typeof body[f] !== 'string') throw new Refusal(400, `${f} is text`);
     const changed = [...new Set([...Object.keys(had), ...Object.keys(body)])].filter(f => !same(had[f], body[f]));
     for (const f of ['confirmed', 'seen', 'answered', 'trust']) if (changed.includes(f) && !by.may?.includes(f)) throw new Refusal(403, `only the owner changes ${JSON.stringify(f)}`);
-    if (had.confirmed && changed.some(f => !by.may?.includes(f))) throw new Refusal(403, 'the owner confirmed this, so only the owner changes it; write a new one that answers it');
     if (list(had.tags).includes(PRIVATE) && !list(body.tags).includes(PRIVATE)) throw new Refusal(403, HIDING_REFUSAL);
     if (d && !changed.length) return { id: d.id, change: d.change, same: true };
-    const at = new Date().toISOString(), out = d ? edit(d.id, { ...Object.fromEntries(Object.keys(had).map(f => [f, null])), ...body, ...(!body.seen && { seen: null }) }, { by: by.name, at }) : add(body, { ...(r.id && { id: r.id }), by: by.name, at });
-    if (d && had.seen && !changed.includes('seen') && (changed.includes('text') || changed.includes('title'))) delete out.body.seen;
+    const at = new Date().toISOString(), out = d ? edit(d.id, { ...Object.fromEntries(Object.keys(had).map(f => [f, null])), ...body, seen: body.seen ?? null }, { by: 'owner', at }) : add(body, { ...(r.id && { id: r.id }), by: 'owner', at });
     return { id: out.id, change: out.change };
   }
 
@@ -185,10 +184,10 @@ export async function startBrain(token: string, loopback: string) {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
     const raw = Buffer.concat(chunks), sent = what === 'save' ? JSON.parse(raw.toString()) : null;
-    if (sent) saves.push({ by: key.name, save: sent, bytes: raw.length });
+    if (sent) saves.push({ by: key.may ? 'seen' : 'write', save: sent, bytes: raw.length });
     const refused = refusing.request?.(req.method!, url.pathname, query);
     if (refused !== undefined) return json(r, 403, { error: refused });
-    if (what === 'whoami') return json(r, 200, { key: { name: key.name, ...(!key.may && { sees: [PRIVATE] }) }, hiding: { [PRIVATE]: { seals: false }, [SECRET]: { seals: false } }, does_not_see: [SECRET] });
+    if (what === 'whoami') return json(r, 200, { key: { name: 'owner', ...(!key.may && { sees: [PRIVATE] }) }, hiding: { [PRIVATE]: { seals: false }, [SECRET]: { seals: false } }, does_not_see: [SECRET] });
     if (what === 'save') return json(r, 200, save(key, sent));
     if (what === 'find') return json(r, 200, { found: search(query) });
     if (what === 'show') return json(r, 200, show(find(decodeURIComponent(rest.join('/'))), query));
