@@ -1,110 +1,142 @@
 import { appPath } from '../core/urls';
 import { hFetch } from '../places/filesystem';
-import { validBrainId, type BrainIdScheme } from './targets';
 
-// Workbench's same-origin Brain interface. Reads are snapshots; writes name
-// the revision that was edited and are never retried by the client.
-export type BrainTask = {
-  id: string; number: string; revision: number; title: string; body?: string; tags: string[];
-  props: { state: string; priority?: string | null; due?: string | null; scheduled?: string | null };
-  owner?: string; owner_title?: string; created_by?: string; created_by_title?: string; why?: string; warning?: string; date_list_ended?: boolean;
+// The second brain, over Workbench's server, which holds the keys. A record is free JSON: only
+// the fields that a view needs are read, and none has to be there or to be of the right kind.
+export type Row = {
+  id: string; title: string; place: string; at?: string; tags: string[]; change: number; gone?: boolean;
+  made_by?: string; made_at?: string; changed_by?: string; changed_at?: string;
+  base: number; cut?: boolean; body: JsonObject;
 };
-type BrainAgenda = { overdue: BrainTask[]; dated: Record<string, BrainTask[]>; next: BrainTask[] };
-type BrainJournal = {
-  entries: { id: string; date: string; occurred_at: string; title: string | null; body: string; truncated: boolean }[]; truncated: boolean;
-};
-type BrainDue = {
-  counts: { due: number; new: number; learning: number; reviewed_today: number; total: number };
-  cards: { id: string; front: string | null; back: string | null; decks: { id: string; title: string | null }[]; state: 'new' | 'learning' | 'review'; due_at: string | null }[];
-};
-export type BrainFields = { title?: string; body?: string; state?: string; priority?: string | null; due?: string | null; scheduled?: string | null; tags?: string[]; add_tags?: string[]; remove_tags?: string[] };
-export type BrainFilter = { q: string; tag: string; state: string };
-export type BrainRecordRow = {
-  id: string; kind: string; title: string | null; tags: string[]; trust: string; updated_at: string; snippet?: string | null;
-};
-export type BrainRecordList = { records: BrainRecordRow[]; truncated: boolean };
-export type BrainRecordLink = { id: string; kind: string; title: string | null; rel: string; forward: boolean };
-export type BrainRecord = BrainRecordRow & {
-  body: string; revision: number; held: boolean; page: boolean; links: BrainRecordLink[];
-  history: { revision: number; title: string | null; trust: string; written_at: string }[] | null;
-};
-export type HeldNote = BrainRecord & { held: true; kind: 'note' };
-export const isHeldNote = (record: BrainRecord): record is HeldNote => record.held === true && record.kind === 'note';
+export type Link = { field: string; written: string; to: string; is: string[]; title?: string; tags?: string[] };
+export type Backlink = { id: string; title: string; field: string; tags?: string[] };
+export type Version = { change: number; changed_by: string; changed_at: string; gone?: boolean; body: JsonObject };
+export type BrainRecord = Row & { text?: string; links: Link[]; linked_by: Backlink[]; thread: Row[]; more_in_thread?: boolean; versions?: Version[] };
+export type Found = { records: Row[]; more: boolean };
+export type Filter = { q: string; tag: string; state: string };
+export type Agenda = { overdue: Row[]; dated: Record<string, (Row & { why: string })[]>; next: Row[] };
+export type Mark = { id: string | null; by: string[]; until: string | null; base: number | null };
+export type Change = { ids: string[]; tags: string[] };
+type Param = Record<string, string | number | string[]>;
 
 export class BrainHttpError extends Error {
   readonly code: string; readonly status: number;
   constructor(message: string, code: string, status: number) { super(message); this.code = code; this.status = status; }
 }
-async function request<T>(path: string, method = 'GET', body?: object, signal?: AbortSignal): Promise<T> {
-  const r = await hFetch(null, '/api/brain/' + path, { method, signal, mode: 'same-origin', redirect: 'error',
+async function request<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
+  const r = await hFetch(null, '/api/brain/' + path, { method: body ? 'POST' : 'GET', signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
     ...(body && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }) });
   const value = await r.json().catch(() => null);
   if (!r.ok || !value) throw new BrainHttpError(value?.error || 'brain is unavailable', value?.code || '', r.status);
   return value;
 }
-async function recordRequest(route: 'records' | 'held-notes', id: string, signal?: AbortSignal, edit?: { body: string; expect_revision: number }): Promise<BrainRecord> {
-  if (!validBrainId(id)) throw new Error('Expected the full Brain record ID.');
-  const record = await request<BrainRecord>(route + '/' + id.toLowerCase(), edit ? 'PATCH' : 'GET', edit, signal);
-  if (!validBrainId(record.id) || record.id.toLowerCase() !== id.toLowerCase()) throw new Error('Brain returned a different record.');
-  return record;
+const query = (params: Param) => {
+  const q = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) for (const v of [value].flat()) q.append(key, String(v));
+  return q;
+};
+const whole = (r: Row): Row => ({ ...r, title: r.title || '', tags: r.tags ?? [], body: r.body ?? {} });
+
+/** The words of a field that may hold anything. */
+export const word = (value: unknown): string => typeof value === 'string' ? value : value == null ? '' : JSON.stringify(value);
+/** An object of a field that may hold anything. */
+export const part = (value: unknown): JsonObject => value && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : {};
+export const list = (value: unknown): string[] => (Array.isArray(value) ? value : [value]).filter(v => typeof v === 'string');
+/** What a record is called in a list, whatever it lacks. */
+export const titleOf = (r: { id: string; title?: string }) => r.title || r.id;
+export const confirmed = (r: Row) => r.body.confirmed === true || r.body.trust === 'owner';
+/** The text of a record is edited here if it is plain text, and no other program writes it. */
+export const editable = (r: Row) => r.place === 'document' && !r.gone && r.body.format !== 'html' && (r.body.text === undefined || typeof r.body.text === 'string');
+/** The text to read; of a page, the words on it. */
+export function readable(r: Row & { text?: string }): string {
+  const text = r.text ?? word(r.body.text);
+  if (r.body.format !== 'html') return text;
+  const page = new DOMParser().parseFromString(text, 'text/html');
+  for (const e of page.querySelectorAll('script, style, template')) e.remove();
+  return (page.body.textContent || '').replace(/[^\S\n]*\n\s*\n\s*/g, '\n\n').trim();
 }
-const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+/** What was typed into a search: `tag:x` and `-tag:x`, and words as the service reads them. */
+export function typed(q: string): { words?: string; tag: string[] } {
+  const tag: string[] = [], words = q.replace(/(^|\s)(-?)tag:(\S+)/g, (_, before, not, name) => { tag.push(not + name); return before; }).trim();
+  return { tag, ...(words && { words }) };
+}
+
+export const stateOf = (r: Row) => word(r.body.state).toLowerCase() || (r.body.resolved ? 'done' : 'todo');
+export const closed = (r: Row) => !!r.body.resolved || ['done', 'cancelled'].includes(stateOf(r));
+const day = (r: Row, field: string) => word(r.body[field]).slice(0, 10);
+const dayAfter = (from: string, n: number) => new Date(Date.parse(from) + n * 86400000).toISOString().slice(0, 10);
+function byUrgency(a: Row, b: Row): number {
+  const first = (r: Row) => [day(r, 'due'), day(r, 'scheduled')].filter(Boolean).sort()[0] || '9999', rank = (r: Row) => word(r.body.priority) || 'B';
+  return Number(closed(a)) - Number(closed(b)) || rank(a).localeCompare(rank(b)) || first(a).localeCompare(first(b)) || a.title.localeCompare(b.title);
+}
+
+const PAGE = 1000;
 export const brainClient = {
-  records(q: string, signal?: AbortSignal): Promise<BrainRecordList> {
-    return request('records?' + new URLSearchParams({ q }), 'GET', undefined, signal);
+  async find(params: Param, signal?: AbortSignal): Promise<Row[]> {
+    return (await request<{ found: Row[] }>('find?' + query(params), undefined, signal)).found.map(whole);
   },
-  record(id: string, signal?: AbortSignal): Promise<BrainRecord> {
-    return recordRequest('records', id, signal);
-  },
-  async recordByIdentifier(scheme: BrainIdScheme, value: string, signal?: AbortSignal): Promise<BrainRecord> {
-    const record = await request<BrainRecord>(`records/by-${scheme}?` + new URLSearchParams({ value }), 'GET', undefined, signal);
-    if (!validBrainId(record.id)) throw new Error('Brain returned a record without a full ID.');
-    return record;
-  },
-  heldNotes(signal?: AbortSignal): Promise<BrainRecordList> {
-    return request('held-notes', 'GET', undefined, signal);
-  },
-  async saveHeldNote(id: string, body: string, expectRevision: number): Promise<HeldNote> {
-    const record = await recordRequest('held-notes', id, undefined, { body, expect_revision: expectRevision });
-    if (!isHeldNote(record)) throw new Error('Brain did not return a held note.');
-    return record;
-  },
-  async tasks({ q, tag, state }: BrainFilter, signal?: AbortSignal) {
-    const limit = 100, params = new URLSearchParams({ state: state || 'all', limit: String(limit) });
-    if (q) params.set('q', q);
-    if (tag) params.set('tag', tag);
-    const tasks = new Map<string, BrainTask>();   // Pages can overlap if the order changes mid-read.
-    for (let offset = 0; ; offset += limit) {
-      params.set('offset', String(offset));
-      const page = (await request<{ tasks: BrainTask[] }>('tasks?' + params, 'GET', undefined, signal)).tasks;
-      const previousSize = tasks.size;
-      for (const task of page) tasks.set(task.id, task);
-      const truncated = page.length > 0 && tasks.size === previousSize;
-      if (truncated || page.length < limit) return { tasks: [...tasks.values()], truncated };
+  /** All that fits, however many; a record that moves in the list meanwhile is there once. */
+  async all(params: Param, signal?: AbortSignal): Promise<Row[]> {
+    const rows = new Map<string, Row>();
+    for (let skip = 0; ; skip += PAGE) {
+      const page = await this.find({ ...params, limit: PAGE, skip }, signal);
+      for (const r of page) rows.set(r.id, r);
+      if (page.length < PAGE) return [...rows.values()];
     }
   },
-  agenda(from: string, days: number, tag?: string, signal?: AbortSignal) {
-    const params = new URLSearchParams({ from, days: String(days) });
-    if (tag) params.set('tag', tag);
-    return request<BrainAgenda>('agenda?' + params, 'GET', undefined, signal);
+  async show(ref: string, signal?: AbortSignal): Promise<BrainRecord> {
+    const r = await request<BrainRecord>('show/' + encodeURIComponent(ref) + '?versions=1&cut=2000', undefined, signal);
+    return { ...r, ...whole(r), thread: r.thread.map(whole) };
   },
-  journal(date: string, to?: string, signal?: AbortSignal) {
-    const params = new URLSearchParams({ date, tz: timeZone() });
-    if (to) params.set('to', to);
-    return request<BrainJournal>('journal?' + params, 'GET', undefined, signal);
+  /** `base` is of the record as it was read, so that nothing newer is written over. */
+  async save(change: { body: JsonObject } | { ref: string; base: number; set: JsonObject }): Promise<{ id: string; change: number }> {
+    return request('save', change);
   },
-  due(limit?: number, signal?: AbortSignal) {
-    const params = new URLSearchParams({ tz: timeZone() });
-    if (limit) params.set('limit', String(limit));
-    return request<BrainDue>('due?' + params, 'GET', undefined, signal);
+  /** One page of a search in all that may be read here. */
+  async search(q: string, signal?: AbortSignal): Promise<Found> {
+    const limit = 50, records = await this.find({ ...typed(q), full: 1, cut: 240, limit: limit + 1 }, signal);
+    return { records: records.slice(0, limit), more: records.length > limit };
   },
-  saveTask(fields: BrainFields, base?: Pick<BrainTask, 'id' | 'revision'>) {
-    return base ? request<BrainTask>('tasks/' + encodeURIComponent(base.id), 'PATCH', { ...fields, expect_revision: base.revision })
-      : request<BrainTask>('tasks', 'POST', fields);
+  async notes(signal?: AbortSignal): Promise<Found> {
+    const limit = 200, records = await this.find({ tag: 'note', full: 1, cut: 240, limit: limit + 1 }, signal);
+    return { records: records.slice(0, limit), more: records.length > limit };
   },
-  onTasksChanged(notify: (up: boolean) => void) {
+  /** Issues, the open ones and the most urgent first. */
+  async issues({ q, tag, state }: Filter, signal?: AbortSignal): Promise<Row[]> {
+    const { words, tag: tags } = typed(q), params: Param = { tag: ['issue', ...tags, ...(tag ? [tag.replace(/^#/, '')] : [])], full: 1 };
+    if (words) params.words = words;
+    const rows = await this.all(params, signal);
+    return rows.filter(r => !state || (state === 'open' || state === 'closed' ? closed(r) === (state === 'closed') : stateOf(r) === state)).sort(byUrgency);
+  },
+  /** Open issues by day: what is late, what each day brings, and what comes next without a date. */
+  async agenda(from: string, days: number, filter: Filter = { q: '', tag: '', state: '' }, signal?: AbortSignal): Promise<Agenda> {
+    const open = (await this.issues(filter, signal)).filter(r => !closed(r)), dated: Agenda['dated'] = {};
+    for (let i = 0; i < days; i++) {
+      const date = dayAfter(from, i), rows = open.flatMap(r => {
+        const why = ['due', 'scheduled'].filter(field => day(r, field) === date).join('+');
+        return why ? [{ ...r, why }] : [];
+      });
+      if (rows.length) dated[date] = rows;
+    }
+    return { overdue: open.filter(r => (day(r, 'due') || day(r, 'scheduled') || '9999') < from), dated,
+      next: open.filter(r => stateOf(r) === 'next' && !day(r, 'due') && !day(r, 'scheduled')) };
+  },
+  async journal(date: string, to = date, signal?: AbortSignal): Promise<Row[]> {
+    const of = (r: Row) => word(part(r.body.journal).date);
+    return (await this.all({ has: 'journal', full: 1 }, signal)).filter(r => of(r) >= date && of(r) <= to)
+      .sort((a, b) => of(a).localeCompare(of(b)) || word(a.body.occurred_at).localeCompare(word(b.body.occurred_at)));
+  },
+  mark(): Promise<Mark> { return request('seen'); },
+  /** The owner has seen the record as it was read, dealt with its question, or moves the mark on. */
+  async seen(ref: string, base: number, more: { until?: string; answered?: { question: string; answer: 'answered' | 'not needed' } } = {}): Promise<void> {
+    await request('seen', { ref, base, ...more });
+  },
+  /** Calls back when the service comes or goes, and with each change. */
+  follow(notify: (up: boolean, change?: Change) => void): EventSource {
     const feed = new EventSource(appPath('/api/brain/changes'));
-    feed.addEventListener('tasks', (e: MessageEvent<string>) => notify(e.data === 'ready' || e.data === 'changed'));
+    feed.addEventListener('brain', (e: MessageEvent<string>) => notify(e.data === 'up'));
+    feed.addEventListener('changed', (e: MessageEvent<string>) => notify(true, JSON.parse(e.data)));
     feed.onerror = () => notify(false);
     return feed;
   },

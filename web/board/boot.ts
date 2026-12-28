@@ -24,6 +24,7 @@ import { RING_MAX } from '../places/ring';
 import { detectMode, setTheme, sideTab, toggleDock } from '../shell/chrome';
 import { finishedLoad } from '../views/finished';
 import { madeLoad } from '../views/made';
+import { unseenLoad } from '../views/unseen';
 import { hashInit, RG } from '../views/navigator';
 import { viewById } from '../views/registry';
 import { setView, syncArtifactViews } from '../views/switch';
@@ -148,7 +149,7 @@ export async function boot() {
   if (savedView && !viewById(savedView)) toast('Saved view is no longer available: ' + savedView);
   setView(savedView && viewById(savedView) ? savedView : fresh && innerWidth < 760 ? 'ranger' : 'canvas');
   ($$('.needs-mesh') as HTMLElement[]).forEach(e => { e.hidden = !INFO?.mesh; });
-  void finishedLoad(); void madeLoad();
+  void finishedLoad(); void madeLoad(); void unseenLoad();
   sideTab();
   detectMode();
   PERSP.cams = view.perspCams || {};

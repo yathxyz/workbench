@@ -2,364 +2,224 @@ import http from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-const STATES = ['todo', 'next', 'waiting', 'hold', 'someday', 'done', 'cancelled'];
-const OPTIONAL_PROPS = ['priority', 'due', 'scheduled'] as const;
-type DateProp = 'due' | 'scheduled';
-type Props = { state: string; priority?: string; due?: string; scheduled?: string; recur?: string; closed?: string; last_done?: string; date_list_exhausted_through?: string };
-type Task = { id: string; kind: 'task'; title: string; body: string; props: Props; tags: string[]; trust: 'agent'; revision: number; number: string; created_by: string; created_by_title: string; owner?: string; owner_title?: string; deleted_at: null; updated_at: string };
-type Change = { cursor: string; op: 'created' | 'changed'; at: string; id: string };
-type BrainLink = { id: string; kind: string; title: string; rel: string; forward: boolean };
-type BrainRecord = {
-  id: string; kind: string; title: string; body: string; props: { sources?: string[]; page?: { format: string; sha256: string; size: number; source: null } }; tags: string[];
-  trust: 'agent' | 'owner'; revision: number; deleted_at: null; updated_at: string;
-  links: BrainLink[]; identifiers: { scheme: string; value: string }[];
-};
-type NoteWrite = { id: string; body: { body: string; expect_revision: number } };
-const OPEN = (task: Task) => !['done', 'cancelled'].includes(task.props.state);
-const Q = '"release notes" -tag:hidden';
+// A small second brain in memory: the part of its API.md that Workbench uses, with the same
+// rules and the same words in its refusals. `conform.mts` asks this one and a real one the same.
+export type Body = { [field: string]: any };
+type State = { change: number; changed_by: string; changed_at: string; gone: boolean; body: Body };
+/** A record with its document; `text` is what a file that is no document says. */
+export type Doc = State & { id: string; place: string; at?: string; text?: string; moved: number; made_by: string; made_at: string; versions: State[] };
+type Made = { id?: string; by?: string; at?: string; gone?: boolean; place?: string; address?: string; text?: string };
+
+const DAY = 86400000;
+const ASIDE = ['message', 'session', 'log', 'agent', 'person', 'process'];
+/** A tag that hides, which the key of Workbench sees; and one that it does not. */
+export const PRIVATE = 'prv', SECRET = 'log';
 export const UNSAFE_TITLE = '<img data-brain-probe src=x> literal title';
 export const UNSAFE_BODY = '<svg data-brain-probe onload="window.__xss=1"></svg>\nLiteral task body.';
-export const HIDING_REFUSAL = 'removing a hiding tag takes owner trust: restricted';
-export const WARNING = 'checklist source unavailable';
+export const HIDING_REFUSAL = `this is hidden by the tag "${PRIVATE}", and only the owner opens it`;
+export const CONFLICT = 'somebody changed this since you read it; read it again and save on top of that';
 export const RECORD_QUERY = '"records café" -tag:secret';
 export const RECORD_PROBE_URL = 'https://brain-record-probe.invalid/record';
-const CONFLICT = 'stale revision: task is now at revision';
-const DATE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?$/;
-const datePart = (d?: string) => d?.slice(0, 10);
-const shift = (d: string, days: number) => new Date(Date.parse(d + 'T00:00:00Z') + days * 86400000).toISOString().slice(0, 10);
-const json = (r: ServerResponse, status: number, body: unknown) => r.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
-const error = (r: ServerResponse, status: number, message: string) => json(r, status, { error: message });
-const tag = (t: string) => t.normalize('NFKC').toLowerCase();
-const tags = (ts: string[]) => [...new Set(ts.map(tag))].sort();
-function taskRef(seq: number) {
-  const id = '0194a000-0000-7000-8000-' + seq.toString(16).padStart(12, '0');
-  const number = new Date(Date.UTC(2026, 11, 1, 15, 12, 6 + seq)).toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
-  return { id, number };
+/** The end of an ID, which is a reference too. */
+export const short = (d: { id: string }) => d.id.slice(-8);
+export const shift = (day: string, days: number) => new Date(Date.parse(day + 'T00:00:00Z') + days * DAY).toISOString().slice(0, 10);
+export const idOf = (seq: number) => '0194a000-0000-7000-8000-' + seq.toString(16).padStart(12, '0');
+
+class Refusal extends Error {
+  readonly status: number; readonly more?: unknown;
+  constructor(status: number, message: string, more?: unknown) { super(message); this.status = status; this.more = more; }
 }
+const isObject = (v: unknown): v is Body => !!v && typeof v === 'object' && !Array.isArray(v);
+const list = (v: unknown): string[] => (Array.isArray(v) ? v : [v]).filter(x => typeof x === 'string');
+const same = (a: unknown, b: unknown): boolean => a === b || !!a && !!b && typeof a === 'object' && typeof b === 'object' && Array.isArray(a) === Array.isArray(b)
+  && Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([k, v]) => same(v, (b as Body)[k]));
+/* As jsonb @>: every field and every member of a list is there. */
+const holds = (all: unknown, part: unknown): boolean => Array.isArray(part) ? Array.isArray(all) && part.every(p => all.some(a => holds(a, p)))
+  : isObject(part) ? isObject(all) && Object.entries(part).every(([k, v]) => k in all && holds(all[k], v)) : same(all, part);
+const words = (text: string): string => ' ' + (text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(' ') + ' ';
+/* Quoted phrases, words, and either with a minus. Stems of words are not known here. */
+const says = (text: string, q: string) => [...q.matchAll(/(-?)(?:"([^"]*)"|(\S+))/g)].every(([, not, phrase, word]) => words(text).includes(words(phrase ?? word!)) === !not);
+const cutTo = (body: Body, n: number): { body: Body; cut?: true } => n > 0 && typeof body.text === 'string' && [...body.text].length > n
+  ? { body: { ...body, text: [...body.text].slice(0, n).join('') }, cut: true } : { body };
 
-// Only the Brain calls this UI makes, with 0.15 task numbers. The appendix leaves the list envelope and the
-// dated row layout implicit: as Brain does, this fixture sends {tasks} and a list of {date, tasks} of full rows with why, two for a task due and scheduled that day.
-// Search models just the fixture's quoted phrase and negative tag. Two seeded completions
-// model documented write results, not a general recurrence or checklist engine.
 export async function startBrain(token: string, loopback: string) {
-  const tasks = new Map<string, Task>();
-  const changes: Change[] = [];
-  const misses: string[] = [];
+  const ownerToken = token + '-owner', keys: Record<string, { name: string; may?: string[] }> = { [token]: { name: 'workbench' }, [ownerToken]: { name: 'workbench-seen', may: ['seen', 'answered'] } };
+  const docs = new Map<string, Doc>(), misses: string[] = [];
   const log: { method: string; path: string; query: URLSearchParams }[] = [];
-  const writes: { body: Record<string, unknown>; bytes: number }[] = [];
-  const noteWrites: NoteWrite[] = [];
+  /** What was asked to be saved, refused or not, and by which key. */
+  const saves: { by: string; save: Body; bytes: number }[] = [];
   const pending = new Map<ServerResponse, () => void>();
-  const ownerToken = token + '-owner';
-  const closings: { id: string; title: string; body: string; identifiers: { scheme: string; value: string }[]; at: string }[] = [];
-  // Rows of GET /v1/artifacts, given in parts of 30. A list with a cursor below `written` does not show one as it is.
-  type Artifact = { id: string; state: string; news: string | null; written?: number };
-  const artifacts: Artifact[] = [], settled: string[] = [];
-  let position = 1;
-  const rewrite = (a: Artifact, fields: object) => { Object.assign(a, fields, { written: ++position }); };
-  const startCursor = 9007199254740993n;
-  const cursor = () => String(startCursor + BigInt(changes.length));
-  let available = true, biggestPollCount = 0;
-  let repeatTaskPage = false;
-  const today = new Date().toISOString().slice(0, 10), yesterday = shift(today, -1), tomorrow = shift(today, 1);
-  function create(title: string, props: Props, ts: string[] = [], body = '', owner?: string) {
-    const { id, number } = taskRef(tasks.size + 1);
-    const t: Task = { id, kind: 'task', title, body, props, tags: tags(ts), trust: 'agent', revision: 1, number, created_by: 'fixture-agent', created_by_title: 'Fixture Agent', owner: owner && 'fixture-owner', owner_title: owner, deleted_at: null, updated_at: new Date().toISOString() };
-    tasks.set(id, t); return t;
-  }
-  const old = create('Overdue release notes', { state: 'todo', priority: 'A', due: yesterday }, ['release', 'restricted'], 'Review the release notes.', 'Fixture Owner');
-  const now = create('Review release notes', { state: 'waiting', due: today, scheduled: today }, ['release']);
-  const upcoming = create('Upcoming review', { state: 'todo', priority: ' legacy ', scheduled: tomorrow + 'T10:00' }, ['release']);
-  const next = create('An undated next action', { state: 'next' });
-  const closed = create('Completed release notes', { state: 'done', closed: today }, ['release']);
-  create(UNSAFE_TITLE, { state: 'hold' }, ['literal'], UNSAFE_BODY);
-  create('Hidden release notes', { state: 'todo' }, ['release', 'hidden']);
-  const ended = create('Published date list', { state: 'someday', scheduled: today, recur: 'dates:' + today }, [], '- [x] last step');
-  const repeated = create('Repeat with unavailable checklist', { state: 'someday', scheduled: today, recur: '+1d' }, [], '- [x] same step');
-  create('Release notes without release tag', { state: 'todo' });
-  const long = create('X'.repeat(160), { state: 'todo' });
+  /* Answers a request with a refusal instead; a test sets it. */
+  const refusing: { request?: ((method: string, path: string, query: URLSearchParams) => string | undefined) | undefined } = {};
+  let change = 0, seq = 0, available = true, biggestPollCount = 0;
+  const start = Date.now(), today = new Date(start).toISOString().slice(0, 10), yesterday = shift(today, -1), tomorrow = shift(today, 1);
 
-  const recordDate = (revision: number) => new Date(Date.UTC(2026, 11, 1, 16, 0, revision)).toISOString();
-  const seedRecord = (seq: number, kind: string, title: string, body: string, ts: string[] = [], trust: BrainRecord['trust'] = 'agent'): BrainRecord =>
-    ({ id: taskRef(seq).id, kind, title, body, props: {}, tags: ts, trust, revision: 1, deleted_at: null,
-      updated_at: recordDate(1), links: [], identifiers: [] });
+  const tagsOf = (d: Doc): string[] => d.body.tags ?? [];
+  const thread = (d: Doc, seen = new Set<string>()): string[] => seen.has(d.id) ? [] : (seen.add(d.id), [...tagsOf(d), ...list(d.body.of).flatMap(id => docs.has(id) ? thread(docs.get(id)!, seen) : [])]);
+  const visible = (d: Doc) => !thread(d).includes(SECRET);
+  const titleOf = (d: Doc): string => d.body.title || String(d.body.text ?? '').split('\n', 1)[0]!.replace(/^[# ]+/, '').slice(0, 120) || d.at || '';
+  const names = (d: Doc) => [...d.body.names ?? [], ...d.body.title ? [d.body.title] : []].map((n: string) => n.toLowerCase());
+  const row = (d: Doc) => ({ id: d.id, title: titleOf(d), place: d.place, ...(d.at && { at: d.at }), ...(tagsOf(d).length && { tags: tagsOf(d) }), change: d.moved, ...(d.gone && { gone: true }),
+    ...(d.place === 'document' && { made_by: d.made_by, made_at: d.made_at, changed_by: d.changed_by, changed_at: d.changed_at, base: d.change }) });
+  const full = (d: Doc) => ({ ...row(d), ...(d.place === 'document' && { body: d.body }) });
+
+  function find(ref: string): Doc {
+    const fit = [...docs.values()].filter(d => visible(d) && (d.id === ref || d.id.endsWith(ref) && ref.length === 8 || !d.gone && names(d).includes(ref.toLowerCase())));
+    const exact = fit.filter(d => d.id === ref), found = (exact.length ? exact : fit).sort((a, b) => b.moved - a.moved);
+    if (!found.length) throw new Refusal(404, `there is no ${JSON.stringify(ref)}`);
+    if (found.length > 1) throw new Refusal(409, `several nodes have the name ${JSON.stringify(ref)}; use an ID`, { ids: found.map(d => d.id).sort(), found: found.map(row) });
+    return found[0]!;
+  }
+  function wrote(d: Doc): void {
+    // What stands above it in the thread has changed too.
+    const down = (id: string) => { for (const a of docs.values()) if (list(a.body.of).includes(id) && a.moved !== change) { a.moved = change; down(a.id); } };
+    d.moved = change; down(d.id);
+    for (const send of [...pending.values()]) send();
+  }
+  const clean = ({ tags, ...body }: Body): Body => ({ ...body, ...(tags?.length && { tags: [...new Set(tags as string[])].sort() }) });
+  /** Puts a record there, as another program would. */
+  function add(body: Body, { id = idOf(++seq), by = 'fixture-agent', at = new Date().toISOString(), gone = false, place = 'document', address, text }: Made = {}): Doc {
+    const d: Doc = { id, place, ...(address && { at: address }), ...(text !== undefined && { text }), body: clean(body), change: ++change, moved: change, made_by: by, made_at: at, changed_by: by, changed_at: at, gone, versions: [] };
+    docs.set(id, d); wrote(d); return d;
+  }
+  /** Changes one, as another program would. */
+  function edit(id: string, set: Body, { by = 'fixture-agent', at = new Date().toISOString(), gone = false }: Made = {}): Doc {
+    const d = docs.get(id)!, body = { ...d.body, ...set };
+    for (const [field, value] of Object.entries(set)) if (value === null) delete body[field];
+    if (d.body.seen && !('seen' in set) && ('text' in set || 'title' in set)) delete body.seen;
+    d.versions.unshift({ change: d.change, changed_by: d.changed_by, changed_at: d.changed_at, gone: d.gone, body: d.body });
+    Object.assign(d, { body: clean(body), change: ++change, changed_by: by, changed_at: at, gone });
+    wrote(d); return d;
+  }
+  const hour = (n: number) => new Date(start - n * 3600000).toISOString();
+  const seed = (body: Body, made: Made = {}) => add(body, { at: hour(2), ...made });
+  /** What was there before, all seen. */
+  const mark = seed({ title: 'What the owner has seen', names: ['seen-until'], seen: hour(1) }, { id: idOf(0x8000) });
+  const issue = (title: string, body: Body = {}, tags: string[] = []) => seed({ title, state: 'todo', ...body, tags: ['issue', ...tags] });
+  const old = issue('Overdue release notes', { priority: 'A', due: yesterday, text: 'Review the release notes.', names: ['task:20261201-151207'] }, ['release', PRIVATE]);
+  const now = issue('Review release notes', { state: 'waiting', due: today, scheduled: today, waiting_on: 'the printer' }, ['release']);
+  const upcoming = issue('Upcoming review', { priority: ' legacy ', scheduled: tomorrow + 'T10:00' }, ['release']);
+  const next = issue('An undated next action', { state: 'next' });
+  const closed = issue('Completed release notes', { state: 'done', resolved: hour(3) }, ['release']);
+  issue(UNSAFE_TITLE, { state: 'hold', text: UNSAFE_BODY }, ['literal']);
+  issue('Hidden release notes', {}, ['release', 'hidden']);
+  issue('Release notes without release tag');
+  const long = issue('X'.repeat(160));
+
   const recordTitle = `Records café <img data-record-probe src="${RECORD_PROBE_URL}">`;
-  const related = seedRecord(0x8151, 'reference', recordTitle, 'The same title does not identify this record.', ['reference']);
-  const record = seedRecord(0x8150, 'memory', recordTitle,
-    `<svg data-record-probe onload="window.__xss=1"></svg>\n[External](${RECORD_PROBE_URL})\n[[brain:${related.id}][Not an action]]\n<script>window.__xss=2</script>`,
-    ['literal'], 'owner');
-  related.identifiers.push({ scheme: 'org-id', value: record.id });
-  const hidden = seedRecord(0x8152, 'memory', 'Records café withheld by clearance', 'Hidden record body', ['restricted-record']);
-  const held = seedRecord(0x8153, 'note', 'Held travel list', 'First held note.\n', ['fixture'], 'owner');
-  const otherHeld = seedRecord(0x8154, 'note', 'Held shopping list', 'Second held note.\n');
-  const imported = seedRecord(0x8155, 'note', 'Projected source fixture', 'File-backed note body stays in Records.');
-  const source = '/fixture-do-not-open/records.org';
-  imported.props.sources = [source];
-  imported.identifiers.push({ scheme: 'org-id', value: '0194a000-0000-7000-8000-000000008156' });
-  imported.identifiers.push({ scheme: 'markdown-id', value: record.id });
-  record.identifiers.push({ scheme: 'markdown-id', value: 'file-level-note' });
-  const link = ({ id, kind, title }: BrainRecord, rel: string, forward: boolean) => ({ id, kind, title, rel, forward });
-  record.links.push(link(related, 'links to', true), link(imported, 'linked from', false));
-  related.links.push(link(record, 'linked from', false));
-  imported.links.push(link(record, 'links to', true));
-  // The token cannot see hidden in search, direct reads, history or link destinations.
-  const visibleRecords = new Map([record, related, held, otherHeld, imported].map(n => [n.id, n]));
-  const priorRevisions = new Map<string, BrainRecord[]>();
-  const prior = (n: BrainRecord) => {
-    const revisions = priorRevisions.get(n.id) ?? [];
-    revisions.unshift({ ...n });
-    priorRevisions.set(n.id, revisions);
-  };
-  function externalNote(id: string, body: string) {
-    const n = visibleRecords.get(id)!;
-    prior(n);
-    n.body = body;
-    n.updated_at = recordDate(++n.revision);
+  const related = seed({ title: recordTitle, text: 'The same title does not identify this record.', tags: ['reference'], names: ['org-id:' + idOf(0x8150)] }, { id: idOf(0x8151) });
+  const record = seed({ title: 'Earlier café record title', tags: ['memory', 'literal'], confirmed: true, names: ['markdown-id:file-level-note'], colour: { of: 'the sea' },
+    text: `<svg data-record-probe onload="window.__xss=1"></svg>\n[External](${RECORD_PROBE_URL})\n[Not an action](id:${related.id})\n<script>window.__xss=2</script>` }, { id: idOf(0x8150) });
+  edit(record.id, { title: recordTitle }, { at: hour(2) });
+  const hidden = seed({ title: 'Records café withheld from this key', text: 'Hidden record body', tags: ['memory', SECRET] }, { id: idOf(0x8152) });
+  const held = seed({ title: 'Held travel list', text: 'First held note.\n', tags: ['note', 'fixture'] }, { id: idOf(0x8153) });
+  const otherHeld = seed({ title: 'Held shopping list', text: 'Second held note.\n', tags: ['note'] }, { id: idOf(0x8154) });
+  /** A note of another program, whose links are its own. */
+  const imported = seed({ title: 'Projected source fixture', tags: ['note'], names: ['org-id:' + idOf(0x8156), 'markdown-id:' + record.id], text: `See [the record](id:${record.id}).` }, { id: idOf(0x8155), by: 'edwin' });
+  seed({ title: 'Fixture day', text: 'Fixture journal text.', journal: { date: today, tz: 'UTC' }, occurred_at: today + 'T00:00:00+00:00', tags: ['note'] }, { id: idOf(0x8157) });
+
+  function linksOf(d: Doc) {
+    const out: { field: string; written: string; to: string }[] = [];
+    for (const m of String(d.body.format === 'html' ? '' : d.body.text ?? '').matchAll(/\]\(id:([^)\s]+)\)/g)) out.push({ field: 'text', written: 'id:' + m[1], to: m[1]! });
+    for (const [field, value] of Object.entries(d.body)) if (!['text', 'title', 'tags', 'names'].includes(field)) for (const v of list(value)) if (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v)) out.push({ field, written: 'id:' + v, to: v });
+    return out.sort((a, b) => a.field.localeCompare(b.field) || a.to.localeCompare(b.to));
   }
-  // Brain's own rule: such a note's text is read from its page, and is not written by itself.
-  function makePage(id: string, body: string) {
-    externalNote(id, body);
-    visibleRecords.get(id)!.props.page = { format: 'html', sha256: '0'.repeat(64), size: 64, source: null };
+  function show(d: Doc, query: URLSearchParams) {
+    const cut = Number(query.get('cut')), all = [...docs.values()].filter(visible);
+    return {
+      ...full(d), ...(d.text !== undefined && { text: d.text }),
+      links: linksOf(d).map(l => { const to = docs.get(l.to); return to && !to.gone && visible(to) ? { ...l, is: [to.id], title: titleOf(to), tags: tagsOf(to) } : { ...l, is: [] }; }),
+      linked_by: all.filter(o => !o.gone && o.id !== d.id).sort((a, b) => b.moved - a.moved).flatMap(o => linksOf(o).filter(l => l.to === d.id).map(l => ({ id: o.id, title: titleOf(o), field: l.field, tags: tagsOf(o) }))),
+      thread: all.filter(o => o !== d && !o.gone && under(o, d.id)).sort((a, b) => a.made_at.localeCompare(b.made_at) || a.moved - b.moved).map(o => ({ ...full(o), ...cutTo(o.body, cut) })),
+      ...(query.has('versions') && d.versions.length && { versions: d.versions.filter(v => !(v.body.tags ?? []).includes(SECRET)).map(v => ({ change: v.change, changed_by: v.changed_by, changed_at: v.changed_at, ...(v.gone && { gone: true }), body: cutTo(v.body, cut).body })) }),
+    };
   }
-  prior(record);
-  priorRevisions.get(record.id)![0]!.title = 'Earlier café record title';
-  record.updated_at = recordDate(++record.revision);
-  const journal = [{ id: taskRef(0x8157).id, date: today, tz: 'UTC', occurred_at: today + 'T00:00:00+00:00', title: 'Fixture day', body: 'Fixture journal text.', tags: [], revision: 1 }];
-  let noteWritesAvailable = true, recordSearchAvailable = true, artifactsAvailable = true;
-  function broadcast(op: Change['op'], t: Task) {
-    changes.push({ cursor: String(startCursor + BigInt(changes.length + 1)), op, id: t.id, at: t.updated_at });
-    for (const send of pending.values()) send();
+  const under = (d: Doc, id: string, seen = new Set<string>()): boolean => !seen.has(d.id) && !!seen.add(d.id) && list(d.body.of).some(of => of === id || docs.has(of) && under(docs.get(of)!, id, seen));
+  function search(query: URLSearchParams) {
+    const tags = query.getAll('tag'), want = tags.filter(t => !t.startsWith('-')), not = tags.filter(t => t.startsWith('-')).map(t => t.slice(1)), q = query.get('words')?.trim() ?? '';
+    const where = query.has('where') ? JSON.parse(query.get('where')!) : null, without = [...query.getAll('without'), ...query.get('open') ? ['resolved'] : []];
+    if (!where && !want.some(t => ASIDE.includes(t))) not.push(...ASIDE);
+    const text = (d: Doc) => [titleOf(d), ...d.body.names ?? [], d.body.text ?? ''].join('\n');
+    const fit = [...docs.values()].filter(d => visible(d) && (!d.gone || !!query.get('gone')) && want.every(t => tagsOf(d).includes(t)) && !not.some(t => tagsOf(d).includes(t))
+      && query.getAll('has').every(f => f in d.body) && without.every(f => d.place === 'document' && !(f in d.body)) && (!where || holds(d.body, where))
+      && d.moved > Number(query.get('since') ?? 0) && (!q || says(text(d), q)));
+    fit.sort((a, b) => (q ? Number(says(titleOf(b), q)) - Number(says(titleOf(a), q)) : 0) || b.moved - a.moved || a.id.localeCompare(b.id));
+    const skip = Number(query.get('skip') ?? 0), limit = Number(query.get('limit') ?? 30), fields = query.get('fields')?.split(',');
+    return fit.slice(skip, skip + (limit > 0 && limit <= 1000 ? limit : 30)).map(d => d.place !== 'document' ? row(d)
+      : fields ? { ...row(d), body: Object.fromEntries(Object.entries(d.body).filter(([f]) => fields.includes(f))) }
+      : query.get('full') ? { ...row(d), ...cutTo(d.body, Number(query.get('cut') ?? 0)) } : row(d));
   }
-  function external(id: string, title: string) {
-    const t = tasks.get(id)!; t.title = title; t.revision++; t.updated_at = new Date().toISOString(); broadcast('changed', t);
+  function save(by: { name: string; may?: string[] }, r: Body) {
+    if (by.may && !Object.keys(r.set ?? {}).length) throw new Refusal(403, 'this key may not write documents');
+    if (by.may && !(Object.keys(r.set!).every(f => by.may!.includes(f)))) throw new Refusal(403, `this key only sets [${by.may.map(f => JSON.stringify(f)).join(' ')}]`);
+    if ((r.body === undefined) === (r.set === undefined) || r.id && r.ref || r.set && !r.ref) throw new Refusal(400, 'give body for a new document, ref, base and body to replace one, or ref and set to change fields');
+    const d = r.ref ? find(r.ref) : null, had = d?.body ?? {};
+    if (d && d.place !== 'document') throw new Refusal(400, `${d.id} is not a document; change the file itself`);
+    if (r.set && !r.base) for (const f of Object.keys(r.set)) if (typeof had[f] === 'object') throw new Refusal(400, `${f} holds several values; give base, the state you read, so that nobody's addition is lost`);
+    const body: Body = r.set ? { ...had, ...r.set } : { ...r.body };
+    for (const f of Object.keys(body)) if (body[f] === null) delete body[f];
+    if (d && (r.base ? r.base !== d.change : !r.set)) throw new Refusal(409, CONFLICT, { change: d.change, body: d.body });
+    if (d?.gone) throw new Refusal(409, `${d.id} was taken away; restore it first`);
+    if (body.tags !== undefined && !(Array.isArray(body.tags) && body.tags.every(t => typeof t === 'string' && t.trim()))) throw new Refusal(400, 'tags is a list of words');
+    for (const f of ['text', 'title']) if (body[f] !== undefined && typeof body[f] !== 'string') throw new Refusal(400, `${f} is text`);
+    const changed = [...new Set([...Object.keys(had), ...Object.keys(body)])].filter(f => !same(had[f], body[f]));
+    for (const f of ['confirmed', 'seen', 'answered', 'trust']) if (changed.includes(f) && !by.may?.includes(f)) throw new Refusal(403, `only the owner changes ${JSON.stringify(f)}`);
+    if (had.confirmed && changed.some(f => !by.may?.includes(f))) throw new Refusal(403, 'the owner confirmed this, so only the owner changes it; write a new one that answers it');
+    if (list(had.tags).includes(PRIVATE) && !list(body.tags).includes(PRIVATE)) throw new Refusal(403, HIDING_REFUSAL);
+    if (d && !changed.length) return { id: d.id, change: d.change, same: true };
+    const at = new Date().toISOString(), out = d ? edit(d.id, { ...Object.fromEntries(Object.keys(had).map(f => [f, null])), ...body, ...(!body.seen && { seen: null }) }, { by: by.name, at }) : add(body, { ...(r.id && { id: r.id }), by: by.name, at });
+    if (d && had.seen && !changed.includes('seen') && (changed.includes('text') || changed.includes('title'))) delete out.body.seen;
+    return { id: out.id, change: out.change };
   }
-  function setAvailable(on: boolean) {
-    available = on;
-    if (!on) for (const r of pending.keys()) r.destroy();
-  }
-  function unsupported(r: ServerResponse, what: string, status = 400) {
-    misses.push(what); error(r, status, 'brain fixture does not implement ' + what);
-  }
-  const sameDay = (t: Task, key: DateProp, day: string) => datePart(t.props[key]) === day;
-  async function route(req: IncomingMessage, r: ServerResponse) {
+
+  const json = (r: ServerResponse, status: number, body: unknown) => { r.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body)); };
+  const KNOWN: Record<string, string[]> = { find: ['words', 'tag', 'has', 'without', 'open', 'where', 'since', 'gone', 'full', 'fields', 'cut', 'skip', 'limit'], show: ['versions', 'cut'], changes: ['since', 'wait'], whoami: [], save: [] };
+  async function route(req: IncomingMessage, r: ServerResponse): Promise<void> {
     if (!available) { r.destroy(); return; }
-    if (req.method === 'POST' && (req.url === '/v1/catchup/acknowledged' || req.url === '/v1/artifacts/answered')) {
-      if (req.headers.authorization !== 'Bearer ' + ownerToken) return error(r, 403, 'only the owner acknowledges');
-      const chunks: Buffer[] = [];
-      for await (const chunk of req) chunks.push(chunk);
-      const read = JSON.parse(Buffer.concat(chunks).toString()), at = closings.findIndex(n => n.id === read.id), made = artifacts.find(a => a.id === read.id);
-      if (made) {
-        if (made.written && !(Number(read.cursor) >= made.written)) return error(r, 409, 'it was written to since that list');
-        if (req.url === '/v1/artifacts/answered') { if (made.state !== 'waits') return error(r, 404, 'it does not wait'); made.state = 'current'; }
-        made.news = null; settled.push(`${read.id} ${read.answer ?? 'seen'}`);
-        return json(r, 200, { id: read.id, at: new Date().toISOString() });
-      }
-      if (at < 0 || !read.cursor) return error(r, at < 0 ? 404 : 400, 'nothing to acknowledge');
-      closings.splice(at, 1);
-      return json(r, 200, { id: read.id, at: new Date().toISOString() });
+    const key = keys[req.headers.authorization?.replace('Bearer ', '') ?? ''], url = new URL(req.url!, origin), query = url.searchParams, [, , what = '', ...rest] = url.pathname.split('/');
+    if (!key) return json(r, 401, { error: 'this needs a key' });
+    log.push({ method: req.method!, path: url.pathname, query });
+    if (req.method !== (what === 'save' ? 'POST' : 'GET') || !KNOWN[what] || [...query.keys()].some(k => !KNOWN[what]!.includes(k))) {
+      misses.push(req.method + ' ' + req.url); return json(r, 404, { error: 'the fixture does not know this request' });
     }
-    if (req.headers.authorization !== 'Bearer ' + token) return error(r, 401, 'unknown brain token');
-    const url = new URL(req.url!, origin), path = url.pathname, query = url.searchParams, method = req.method!;
-    log.push({ method, path, query });
-    if (method === 'GET' && (path === '/v1/search' || path === '/v1/titles')) {
-      const q = query.get('q') ?? '';
-      const limit = Number(query.get('limit') ?? 50);
-      if (!Number.isInteger(limit) || limit < 1 || limit > 200) return unsupported(r, 'record limit');
-      if (path === '/v1/titles') {
-        if (q || query.get('kind') !== 'note' || [...query.keys()].some(k => !['q', 'kind', 'limit'].includes(k)))
-          return unsupported(r, 'note title list parameters');
-        return json(r, 200, { results: [held, otherHeld, imported].filter(n => visibleRecords.has(n.id)).slice(0, limit).map(({ id, kind, title, tags, updated_at, props, identifiers }) =>
-          ({ id, kind, title, tags, updated_at, alias: null, path: props.sources?.[0] ?? null, org_id: identifiers[0]?.value ?? null })) });
-      }
-      if ([...query.keys()].some(k => !['q', 'limit'].includes(k))) return unsupported(r, 'record search parameters');
-      if (!recordSearchAvailable) return error(r, 403, 'record search denied for the fixture credential');
-      // Only the seeded searches, not an imitation of the Brain query parser.
-      const results = q === RECORD_QUERY ? [record, related]
-        : !q || q === '*' ? [...visibleRecords.values()]
-        : [...visibleRecords.values()].filter(n => n.title.toLowerCase().includes(q.toLowerCase()));
-      return json(r, 200, { results: results.slice(0, limit).map(({ id, kind, title, tags, trust, updated_at, body }) =>
-        ({ id, kind, title, tags, trust, updated_at, snippet: q && q !== '*' ? body.split('\n', 1)[0] : null })) });
-    }
-    if (method === 'GET' && path === '/v1/artifacts') {
-      if (!artifactsAvailable) return error(r, 404, `no route GET ${path}`);
-      const offset = Number(query.get('offset') ?? 0), end = offset + 30;
-      return json(r, 200, { results: artifacts.slice(offset, end), counts: {}, more: artifacts.length > end, seen: null, cursor: String(position) });
-    }
-    if (method === 'GET' && path === '/v1/catchup') return json(r, 200, { cursor: cursor(), more: false, changes: closings.map(({ id, title, at }) =>
-      ({ at, node: { id, title, tags: ['closing-record'], acknowledged: null } })) });
-    const closing = method === 'GET' && closings.find(n => path === '/v1/nodes/' + n.id);
-    if (closing) return json(r, 200, closing);
-    const identifier = /^\/v1\/nodes\/(org-id|markdown-id)(?::|%3a)([^/]+)$/i.exec(path);
-    if (method === 'GET' && identifier) {
-      if (url.search) return unsupported(r, 'record read parameters');
-      const scheme = identifier[1], value = decodeURIComponent(identifier[2]!);
-      const n = [...visibleRecords.values()].find(record => record.identifiers.some(i => i.scheme === scheme && i.value === value));
-      return n ? json(r, 200, n) : error(r, 404, `no node with identifier ${scheme}:${value} within your clearance`);
-    }
-    const nodeRoute = /^\/v1\/nodes\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(\/history)?$/.exec(path);
-    if (nodeRoute && (method === 'GET' || (method === 'PATCH' && !nodeRoute[2]))) {
-      if (url.search) return unsupported(r, 'record read/write parameters');
-      const id = nodeRoute[1]!, n = visibleRecords.get(id);
-      if (!n) return error(r, 404, `no node ${id} within your clearance`);
-      if (method === 'GET') {
-        if (!nodeRoute[2]) return json(r, 200, n);
-        const revisions = [n, ...(priorRevisions.get(id) ?? [])].map(({ revision, kind, title, body, props, tags, trust, deleted_at, updated_at }) =>
-          ({ revision, kind, title, body, props, tags, trust, deleted_at, written_at: updated_at }));
-        return json(r, 200, { revisions });
-      }
-      const chunks: Buffer[] = [];
-      for await (const chunk of req) chunks.push(chunk);
-      const body = JSON.parse(Buffer.concat(chunks).toString()) as NoteWrite['body'];
-      if (Object.keys(body).length !== 2 || typeof body.body !== 'string' || !Number.isSafeInteger(body.expect_revision))
-        return unsupported(r, 'held note PATCH must send only body and expect_revision');
-      noteWrites.push({ id, body });
-      if (!noteWritesAvailable) return error(r, 503, 'fixture note writes unavailable');
-      if (n.kind !== 'note') return error(r, 404, `no note ${id} within your clearance`);
-      if (Object.hasOwn(n.props, 'sources')) return error(r, 409, 'this note is projected from its file by edwind');
-      if (Object.hasOwn(n.props, 'page')) return error(r, 400, 'this note is an HTML page, whose text brain reads from it: change the page (html)');
-      if (body.expect_revision !== n.revision) return error(r, 409, `node ${id} is at revision ${n.revision}, not ${body.expect_revision}; show it again and retry`);
-      if (body.body !== n.body) externalNote(id, body.body);
-      return json(r, 200, n);
-    }
-    const patch = /^\/v1\/tasks\/([0-9a-f-]{36})$/.exec(path), id = patch?.[1];
-    if (method === 'GET' && path === '/v1/tasks') {
-      if ([...query.keys()].some(k => !['state', 'tag', 'q', 'limit', 'offset'].includes(k))) return unsupported(r, 'task list parameters');
-      const state = (query.get('state') ?? 'open').split(','), label = query.get('tag'), q = query.get('q');
-      if (q !== null && q !== Q) return unsupported(r, 'search expression');
-      if (state.some(k => !['open', 'closed', 'all', ...STATES].includes(k))) return error(r, 400, 'invalid task state');
-      const anyDate = (t: Task) => [t.props.due, t.props.scheduled].filter(Boolean).sort()[0] || '9999';
-      const rows = [...tasks.values()].filter(t => (state.includes('all') || state.includes(t.props.state) || state.includes(OPEN(t) ? 'open' : 'closed'))
-        && (!label || t.tags.includes(tag(label))) && (!q || (/\brelease notes\b/i.test(t.title + '\n' + t.body) && !t.tags.includes('hidden'))));
-      rows.sort((a, b) => Number(OPEN(b)) - Number(OPEN(a)) || (a.props.priority ?? 'B').localeCompare(b.props.priority ?? 'B')
-        || anyDate(a).localeCompare(anyDate(b)) || a.title.localeCompare(b.title));
-      const offset = Number(query.get('offset') ?? 0), limit = Number(query.get('limit') ?? rows.length);
-      if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 0) return error(r, 400, 'invalid task pagination');
-      if (repeatTaskPage && !label && !q && state.includes('all')) {
-        // Simulate a server ignoring offset, but let a broken client exit at the third request.
-        if (offset >= 2 * limit) return json(r, 200, { tasks: [] });
-        for (let seq = 1000; rows.length < limit; seq++) {
-          rows.push({ ...next, ...taskRef(seq), title: `Pagination probe ${seq}` });
-        }
-        return json(r, 200, { tasks: rows.slice(0, limit) });
-      }
-      return json(r, 200, { tasks: rows.slice(offset, offset + limit) });
-    }
-    if (method === 'GET' && path === '/v1/agenda') {
-      if ([...query.keys()].some(k => !['from', 'days', 'tag'].includes(k))) return unsupported(r, 'agenda parameters (only stored dates are implemented)');
-      const from = query.get('from') ?? today, days = Number(query.get('days') ?? 7), label = query.get('tag');
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !Number.isFinite(Date.parse(from)) || !Number.isInteger(days) || days < 1 || days > 366) return error(r, 400, 'invalid agenda window');
-      const rows = [...tasks.values()].filter(t => OPEN(t) && (!label || t.tags.includes(tag(label))));
-      const overdue = rows.filter(t => (datePart(t.props.due ?? t.props.scheduled) ?? '9999') < from);
-      const dated: { date: string; tasks: (Task & { why: string })[] }[] = [];
-      for (let i = 0; i < days; i++) {
-        const day = shift(from, i);
-        const forDay = rows.flatMap(t => (['due', 'scheduled'] as const).filter(k => sameDay(t, k, day)).map(why => ({ ...t, why })));
-        if (forDay.length) dated.push({ date: day, tasks: forDay });
-      }
-      return json(r, 200, { overdue, dated, next: rows.filter(t => t.props.state === 'next' && !t.props.due && !t.props.scheduled) });
-    }
-    if (method === 'GET' && path === '/v1/journal') {
-      if ([...query.keys()].some(k => !['date', 'to', 'tz', 'limit'].includes(k))) return unsupported(r, 'journal parameters');
-      const from = query.get('date')!, to = query.get('to') ?? from;
-      const entries = journal.filter(e => e.date >= from && e.date <= to).map(({ body, ...e }) => ({ ...e, snippet: body.slice(0, 240) }));
-      return json(r, 200, { entries, next_cursor: null });
-    }
-    if (method === 'GET' && path === '/v1/due') {
-      if ([...query.keys()].some(k => !['limit', 'tz'].includes(k))) return unsupported(r, 'due parameters');
-      const card = { id: taskRef(0x8160).id, front: 'Fixture question', back: 'Fixture answer', extra: null, decks: [], state: 'new', due_at: null,
-        last_reviewed_at: null, reps: 0, lapses: 0, next: {} };
-      return json(r, 200, { now: today, counts: { due: 0, new: 1, learning: 0, reviewed_today: 0, total: 1 }, cards: [card].slice(0, Number(query.get('limit') ?? 20)) });
-    }
-    if (method === 'GET' && path === '/v1/changes') {
-      if ([...query.keys()].some(k => !['after', 'kind', 'wait', 'limit'].includes(k))) return unsupported(r, 'change feed parameters');
-      const after = query.get('after');
-      if (after === 'now') return json(r, 200, { cursor: cursor(), changes: [] });
-      const wait = Number(query.get('wait')), limit = Number(query.get('limit') ?? Number.MAX_SAFE_INTEGER);
-      if (!after || !/^\d+$/.test(after) || BigInt(after) < startCursor || BigInt(after) > BigInt(cursor()) || query.get('kind') !== 'task'
-        || !Number.isInteger(wait) || wait <= 0 || wait > 50 || !Number.isSafeInteger(limit) || limit <= 0)
-        return unsupported(r, 'change poll (requires original cursor, kind=task and a positive wait)');
-      const start = Number(BigInt(after) - startCursor);
-      const send = () => {
-        pending.delete(r); clearTimeout(timer);
-        const page = changes.slice(start, start + limit);
-        const distinct = new Map<string, Change>();
-        for (const change of page) { distinct.delete(change.id); distinct.set(change.id, change); }
-        json(r, 200, { cursor: page.at(-1)?.cursor ?? after, changes: [...distinct.values()].map(({ id, ...change }) => ({ ...change, node: tasks.get(id)! })) });
-      };
-      const timer = setTimeout(send, wait * 1000);
-      if (start < changes.length) return send();
-      pending.set(r, send); biggestPollCount = Math.max(biggestPollCount, pending.size);
-      r.once('close', () => { pending.delete(r); clearTimeout(timer); });
-      return;
-    }
-    if ((method === 'POST' && path === '/v1/tasks') || (method === 'PATCH' && id)) {
-      const len = req.headers['content-length'];
-      if (!len || !/^\d+$/.test(len) || req.headers['transfer-encoding']) { r.setHeader('Connection', 'close'); return error(r, 411, 'Content-Length required'); }
-      if (Number(len) > 2 * 1024 * 1024) { r.setHeader('Connection', 'close'); return error(r, 413, 'body too large'); }
-      const chunks: Buffer[] = [];
-      for await (const chunk of req) chunks.push(chunk);
-      const raw = Buffer.concat(chunks);
-      if (raw.length !== Number(len)) return error(r, 400, 'wrong Content-Length');
-      let body: Record<string, unknown>;
-      try { body = JSON.parse(raw.toString('utf8')); } catch { return error(r, 400, 'invalid JSON'); }
-      if (!body || typeof body !== 'object' || Array.isArray(body)) return error(r, 400, 'expected an object');
-      writes.push({ body, bytes: raw.length });
-      const fields = ['title', 'body', 'state', ...OPTIONAL_PROPS, ...(id ? ['add_tags', 'remove_tags', 'expect_revision'] : ['tags'])];
-      if (Object.keys(body).some(k => !fields.includes(k))) return unsupported(r, 'task mutation field');
-      if ((!id || 'title' in body) && (typeof body.title !== 'string' || !body.title.trim())) return error(r, 400, 'title must not be empty');
-      if ('body' in body && typeof body.body !== 'string') return error(r, 400, 'body must be text');
-      if ('state' in body && (typeof body.state !== 'string' || !STATES.includes(body.state))) return error(r, 400, 'invalid task state');
-      if (body.priority != null && (typeof body.priority !== 'string' || !['A', 'B', 'C'].includes(body.priority))) return error(r, 400, 'invalid priority');
-      for (const key of ['due', 'scheduled']) {
-        const value = body[key];
-        if (value != null && (typeof value !== 'string' || !DATE.test(value))) return error(r, 400, 'invalid task date');
-      }
-      for (const key of ['tags', 'add_tags', 'remove_tags']) {
-        const value = body[key];
-        if (key in body && (!Array.isArray(value) || value.some(t => typeof t !== 'string'))) return error(r, 400, 'expected tag array');
-      }
-      if (body.title === 'Credential refusal probe') return error(r, 400, 'fixture refused credential ' + token);
-      const current = id ? tasks.get(id) : undefined;
-      if (id && !current) return error(r, 404, 'task not found');
-      if (current && !Number.isInteger(body.expect_revision)) return unsupported(r, 'PATCH without strict expect_revision');
-      if (current && body.expect_revision !== current.revision) return error(r, 409, `${CONFLICT} ${current.revision}`);
-      const removed = tags((body.remove_tags as string[]) ?? []);
-      if (current?.tags.includes('restricted') && removed.includes('restricted')) return error(r, 403, HIDING_REFUSAL);
-      const t = current ?? create(body.title as string, { state: 'todo' }, body.tags as string[] | undefined, body.body as string | undefined);
-      if (typeof body.title === 'string') t.title = body.title;
-      if (typeof body.body === 'string') t.body = body.body;
-      if (typeof body.state === 'string') t.props.state = body.state;
-      for (const key of OPTIONAL_PROPS) {
-        const value = body[key];
-        if (value === null) delete t.props[key]; else if (typeof value === 'string') t.props[key] = value;
-      }
-      t.tags = tags([...t.tags, ...((body.add_tags as string[]) ?? [])]).filter(k => !removed.includes(k));
-      const completed = !OPEN(t);
-      if (completed) t.props.closed = today; else delete t.props.closed;
-      let outcome: { date_list_ended?: true; warning?: string } = {};
-      if (completed && t === ended) {
-        t.props.last_done = today; t.props.date_list_exhausted_through = today; outcome = { date_list_ended: true };
-      } else if (completed && t === repeated) {
-        delete t.props.closed; t.props.state = 'todo'; t.props.last_done = today;
-        t.props.scheduled = tomorrow; t.body = '- [ ] same step'; outcome = { warning: WARNING };
-      }
-      if (current) t.revision++;
-      t.updated_at = new Date().toISOString(); broadcast(current ? 'changed' : 'created', t);
-      return json(r, current ? 200 : 201, { ...t, ...outcome });
-    }
-    unsupported(r, method + ' ' + path, 404);
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const raw = Buffer.concat(chunks), sent = what === 'save' ? JSON.parse(raw.toString()) : null;
+    if (sent) saves.push({ by: key.name, save: sent, bytes: raw.length });
+    const refused = refusing.request?.(req.method!, url.pathname, query);
+    if (refused !== undefined) return json(r, 403, { error: refused });
+    if (what === 'whoami') return json(r, 200, { key: { name: key.name, ...(!key.may && { sees: [PRIVATE] }) }, hiding: { [PRIVATE]: { seals: false }, [SECRET]: { seals: false } }, does_not_see: [SECRET] });
+    if (what === 'save') return json(r, 200, save(key, sent));
+    if (what === 'find') return json(r, 200, { found: search(query) });
+    if (what === 'show') return json(r, 200, show(find(decodeURIComponent(rest.join('/'))), query));
+    if (query.get('since') === 'now') return json(r, 200, { upto: change, changes: [] });
+    const since = Number(query.get('since')), wait = Number(query.get('wait') ?? 0);
+    const news = () => [...docs.values()].filter(d => d.moved > since && visible(d)).sort((a, b) => a.moved - b.moved || a.id.localeCompare(b.id));
+    const send = (): void => {
+      if (!news().length && Date.now() < until) return;
+      pending.delete(r); clearTimeout(timer);
+      json(r, 200, { upto: news().at(-1)?.moved ?? since, changes: news().map(row) });
+    };
+    const until = Date.now() + wait * 1000 - 5, timer = setTimeout(send, wait * 1000);
+    pending.set(r, send); biggestPollCount = Math.max(biggestPollCount, pending.size);
+    r.once('close', () => { pending.delete(r); clearTimeout(timer); });
+    send();
   }
   const server = http.createServer((req, r) => {
-    route(req, r).catch(e => { misses.push(String(e.message)); if (!r.headersSent && !r.destroyed) error(r, 500, 'fixture failed'); });
+    route(req, r).catch(e => {
+      if (!(e instanceof Refusal)) misses.push(String(e.stack));
+      if (!r.headersSent && !r.destroyed) json(r, e instanceof Refusal ? e.status : 500, { error: e instanceof Refusal ? e.message : 'fixture failed', ...(e.more && { more: e.more }) });
+    });
   });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, loopback, resolve); });
-  const { address, port } = server.address() as AddressInfo;
-  const origin = `http://${address}:${port}`;
-  const close = () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
-  return { url: origin, ownerToken, closings, artifacts, rewrite, settled, close, setAvailable, log, writes, misses, external, tasks, Q, CONFLICT, today, yesterday, tomorrow,
-    repeatTaskPage: (on: boolean) => { repeatTaskPage = on; },
-    record, related, hidden, held, otherHeld, imported, externalNote, makePage, forgetRecord: (id: string) => { visibleRecords.delete(id); }, noteWrites,
-    setNoteWritesAvailable: (on: boolean) => { noteWritesAvailable = on; },
-    setRecordSearchAvailable: (on: boolean) => { recordSearchAvailable = on; },
-    setArtifactsAvailable: (on: boolean) => { artifactsAvailable = on; },
-    old, now, upcoming, next, closed, ended, repeated, long, maxPolls: () => biggestPollCount, activePolls: () => pending.size };
+  const { address, port } = server.address() as AddressInfo, origin = `http://${address}:${port}`;
+  return {
+    url: origin, ownerToken, docs, add, edit, saves, log, misses, refusing, today, yesterday, tomorrow, mark,
+    old, now, upcoming, next, closed, long, record, related, hidden, held, otherHeld, imported,
+    /** It is as if it had never been, as for a key that no longer sees it: no change tells of it. */
+    forget: (id: string) => { docs.delete(id); },
+    setAvailable(on: boolean) { available = on; if (!on) for (const r of pending.keys()) r.destroy(); },
+    maxPolls: () => biggestPollCount, activePolls: () => pending.size,
+    close: () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }),
+  };
 }

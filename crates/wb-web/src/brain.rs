@@ -417,8 +417,8 @@ async fn save(State(app): State<AppState>, Body(body): Body) -> Result<Json<Valu
     (brain.send(&brain.token_file, request.json(&save)).await).map(Json)
 }
 
-/// Up to when the owner has seen what changed, and the name of the key that marks it: what
-/// this one changed last has not changed since the owner saw it.
+/// Up to when the owner has seen what changed, and the names of the keys here: what one of them
+/// changed last, the owner did in this page.
 async fn mark(State(app): State<AppState>) -> Result<Json<Value>, Error> {
     #[derive(Deserialize)]
     struct Who {
@@ -429,15 +429,20 @@ async fn mark(State(app): State<AppState>) -> Result<Json<Value>, Error> {
         name: String,
     }
     let brain = configured(&app)?;
-    let request = brain.request(Method::GET, brain.url(&["whoami"], &[]))?;
-    let who: Who = brain.send(brain.acknowledger()?, request).await?;
-    let (until, base) = match brain.show(MARK).await {
-        Ok(row) => (row.body["seen"].clone(), row.base),
-        Err(Error::NotFound) => (Value::Null, None),
+    let mut by = Vec::new();
+    for key in [brain.acknowledger()?, &brain.token_file] {
+        let request = brain.request(Method::GET, brain.url(&["whoami"], &[]))?;
+        by.push(brain.send::<Who>(key, request).await?.key.name);
+    }
+    let mark = match brain.show(MARK).await {
+        Ok(row) => Some(row),
+        Err(Error::NotFound) => None,
         Err(e) => return Err(e),
     };
+    let (id, base) = mark.as_ref().map(|m| (&m.id, m.base)).unzip();
+    let until = mark.as_ref().map(|m| &m.body["seen"]);
     Ok(Json(
-        json!({"by": who.key.name, "until": until, "base": base}),
+        json!({"by": by, "id": id, "until": until, "base": base}),
     ))
 }
 

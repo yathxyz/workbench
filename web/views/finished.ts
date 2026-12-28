@@ -8,15 +8,16 @@ import { ago } from './agent-tree-rows';
 import { closeMade, madeLoad } from './made';
 import type { ViewContext } from './registry';
 import { OBS } from './sessions';
+import { closeUnseen, mountUnseen, unseenLoad } from './unseen';
 
 // The sessions that finished, until their owner has read the closing record, and those
 // that ended without one (F-A57).
-interface Finished { id: string; at: string; number: string | null; name: string; summary: { label: string; text: string }[]; result: string; needs: string; open: string; text: string; apart: boolean }
+interface Finished { id: string; base: number; at: string; number: string | null; name: string; summary: { label: string; text: string }[]; result: string; needs: string; open: string; text: string; apart: boolean }
 type Row = { id: string; at: number; number: string; name: string; note?: Finished; last?: string };
 
 const REFRESH = 60_000;
 const rows = new Map<string, HTMLElement>();
-let records: Finished[] = [], cursor = '', failure = '', asked = 0, soon = 0, paint = finishedRender;
+let records: Finished[] = [], failure = '', asked = 0, soon = 0, paint = finishedRender;
 /** The record that the detail pane shows. */
 export let openNote: string | null = null;
 export function closeNote(): void { openNote = null; }
@@ -34,9 +35,7 @@ export async function finishedLoad(): Promise<void> {
     const r = await fetch(appPath('/api/finished'), { redirect: 'manual', cache: 'no-store' });
     const answer = await r.json().catch(() => null);
     if (turn !== asked) return;
-    if (r.ok && answer) { ({ records, cursor } = answer); failure = ''; }
-    // Brain before 0.25 has no such list.
-    else if (r.status === 404) records = [];
+    if (r.ok && answer) { ({ records } = answer); failure = ''; }
     else failure = answer?.error || 'Workbench did not answer';
   } catch { if (turn === asked) failure = 'Workbench did not answer'; }
   paint();
@@ -120,12 +119,12 @@ export function noteShown(box: HTMLElement): boolean {
   return true;
 }
 async function settle(id: string, text?: string): Promise<void> {
-  const row = rows.get(id), note = records.some(r => r.id === id);
+  const row = rows.get(id), note = records.find(r => r.id === id);
   if (!row || row.classList.contains('busy')) return;
   row.classList.add('busy');
   let why = 'Workbench did not answer';
   try {
-    const r = await fetch(appPath('/api/finished/' + encodeURIComponent(id)), { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, ...(note ? { cursor } : {}) }) });
+    const r = await fetch(appPath('/api/finished/' + encodeURIComponent(id)), { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, ...(note && { base: note.base }) }) });
     const answer = await r.json().catch(() => null);
     why = r.ok && answer ? '' : answer?.error || why;
   } catch {}
@@ -148,9 +147,10 @@ export function mountFinished(ctx: ViewContext, render: () => void): void {
     form.hidden = !form.hidden; if (!form.hidden) $('input', form)!.focus();
   }, byId, some, 'agents');
   commands.register('wb-finished-open', 'Agents: Read the closing record of a finished agent', (id?: string) => {
-    closeMade(); openNote = named(id) ?? null; if (openNote) $('#v-agents')!.classList.add('detail-open'); render();
+    closeMade(); closeUnseen(); openNote = named(id) ?? null; if (openNote) $('#v-agents')!.classList.add('detail-open'); render();
   }, byId, some, 'agents');
-  const load = () => { if (!document.hidden) { void finishedLoad(); void madeLoad(); } };
+  const load = () => { if (!document.hidden) { void finishedLoad(); void madeLoad(); void unseenLoad(); } };
+  mountUnseen(ctx, render, load);
   $('#finished-count')!.addEventListener('click', () => { void ctx.open('agents'); }, { signal });
   const timer = setInterval(() => { load(); finishedRender(); }, REFRESH);
   document.addEventListener('visibilitychange', load, { signal });

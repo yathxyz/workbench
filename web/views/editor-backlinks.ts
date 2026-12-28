@@ -7,7 +7,8 @@ import { runCommand } from '../shell/view-commands';
 import { ED } from './editor';
 import type { ViewContext } from './registry';
 import { currentVisit, VIEW } from './visit';
-import { validBrainId, validMarkdownId, validOrgId } from './targets';
+import { titleOf } from './brain';
+import { validMarkdownId, validOrgId } from './targets';
 
 // Follow only the explicitly chosen Editor frame and file. Changing the note
 // at point is a lookup; changing views or opening a file is not.
@@ -70,25 +71,24 @@ export function mountEditorBacklinks(ctx: ViewContext): void {
       const current = () => !life.signal.aborted && !document.hidden && at() === id;
       panel.textContent = 'Looking up backlinks…';
       try {
-        const record = await ctx.brain.recordByIdentifier(scheme, id, life.signal);
+        const record = await ctx.brain.show(`${scheme}:${id}`, life.signal);
         if (!current()) { if (!life.signal.aborted) last = undefined; return; }
         const source = record.id;
-        if (picked?.source === source && record.links.some(link => !link.forward && link.id === picked.target)) {
+        if (picked?.source === source && record.linked_by.some(link => link.id === picked.target)) {
           // Records prepares an exact, clearance-checked read of the target
           // before switching. Starting that visit also retracts our old panel.
           await ctx.open('records', { kind: 'brain', id: picked.target });
           return;
         }
         const header = el('strong', null, 'Brain backlinks: ');
-        header.append(isolatedText(record.title || source));
+        header.append(isolatedText(titleOf(record)));
         panel.replaceChildren(header);
         let count = 0;
-        for (const link of record.links) {
+        for (const link of record.linked_by) {
           const target = link.id;
-          if (link.forward || !validBrainId(target)) continue;
           if (count === ROW_LIMIT) { panel.append(el('span', null, `Showing the first ${ROW_LIMIT} incoming links.`)); break; }
           ++count;
-          const row = el('button', 'tb'); row.type = 'button'; row.append(isolatedText(link.title || target));
+          const row = el('button', 'tb'); row.type = 'button'; row.append(isolatedText(titleOf(link)));
           row.onclick = () => { if (current()) void update(true, { source, target }); };
           panel.append(row);
         }
@@ -109,7 +109,7 @@ export function mountEditorBacklinks(ctx: ViewContext): void {
       if (event.frame === frame && event.type === 'edited') schedule();
     });
     const refresh = () => void update(true);
-    // Brain's change feed is task-only; token visibility can change silently.
+    // What the key may see can change silently.
     const expiry = window.setInterval(refresh, 60_000);
     document.addEventListener('visibilitychange', refresh, { signal });
     window.addEventListener('online', refresh, { signal });

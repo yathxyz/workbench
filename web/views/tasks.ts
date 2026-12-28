@@ -8,9 +8,8 @@ import { toast } from '../core/toast';
 import { frDown, frFileOpen, frWhenWritable } from '../pages/edwin';
 import { freeSpot } from '../pages/links';
 import { pagePoint, pageState } from '../pages/text-doc';
-import { brainClient, BrainHttpError, type BrainTask, type BrainFields, type BrainFilter } from './brain';
+import { brainClient, BrainHttpError, closed as brainTaskClosed, list, stateOf, word, type Filter as BrainFilter, type Row } from './brain';
 import type { ViewContext } from './registry';
-export { brainClient };
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { meshRender, meshViewer } from './agents';
 import { graphDraw } from './graph';
@@ -26,7 +25,9 @@ let taskOpenSequence = 0;
 type BrainArrangement = 'columns' | 'week' | 'open-tasks-by-state';
 type BrainLocation = { arrangement: BrainArrangement; from: string | null; days: number };
 type BrainGroup = { id: string; title: string; days: { date?: string; tasks: BrainTask[] }[] };
-type BrainTaskList = { tasks: BrainTask[]; truncated: boolean };
+type BrainTask = Row & { why?: string };
+/* What the form or a key changes: fields of the record, and tags that come or go. */
+type BrainFields = { title?: string; text?: string; state?: string; priority?: string | null; due?: string | null; scheduled?: string | null; add?: string[]; remove?: string[] };
 type BrainRow = { key: string; group: string; date?: string; task: BrainTask; card: HTMLElement };
 type BrainSource = ({ path: string; pos: number } | { page: string; pos: number }) & { board: string };
 type BrainDraft = { board: string; parked: boolean; base: BrainTask | null; source: BrainSource | null; body: string; initialBody: string; start: string; quick: string };
@@ -42,14 +43,17 @@ const BRAIN_ARRANGEMENTS = { columns: 'columns', week: 'agenda', 'open-tasks-by-
 const brainEmptyFilter = (): BrainFilter => ({ q: '', tag: '', state: '' });
 const brainToday = () => new Date().toISOString().slice(0, 10);
 const agendaDate = (from: string, offset: number) => new Date(Date.parse(from) + offset * 86400000).toISOString().slice(0, 10);
-const brainTaskClosed = (task: BrainTask) => BRAIN_COLUMN[task.props.state.toUpperCase()] === 'DONE';
+const brainState = (task: BrainTask) => stateOf(task).toUpperCase();
+const brainColumn = (task: BrainTask) => brainTaskClosed(task) ? 'DONE' : BRAIN_COLUMN[brainState(task)] || 'TODO';
+/* A reference that the brain command takes too: the number an older issue has, or the end of its ID. */
+const brainRef = (task: BrainTask) => list(task.body.names).find(name => name.startsWith('task:')) ?? task.id.slice(-8);
 const BT = {
   location: { arrangement: 'columns', from: null, days: BRAIN_DEFAULT_DAYS } as BrainLocation,
   get arrangement() { return this.location.arrangement; },
   day: null as string | null, rowKey: null as string | null, taskId: null as string | null,
   revealPosition: false,
   availability: 'checking' as 'checking' | 'online' | 'offline' | 'unconfigured',
-  error: '', truncated: false, filter: brainEmptyFilter(), today: brainToday(), groups: [] as BrainGroup[],
+  error: '', filter: brainEmptyFilter(), today: brainToday(), groups: [] as BrainGroup[],
   selected: null as BrainRow | null, rows: [] as BrainRow[], detail: null as string | null,
   feedback: new Map<string, string>(), message: '', writing: false,
   feed: null as EventSource | null, feedDown: false, timer: 0,
@@ -87,23 +91,18 @@ function brainRestorePosition() {
 function brainColumns(tasks: BrainTask[]): BrainGroup[] {
   const groups = Object.entries(BRAIN_GROUPS).map(([id, title]) => ({ id, title, days: [{ tasks: [] as BrainTask[] }] }));
   for (const task of tasks) {
-    const col = BRAIN_COLUMN[task.props.state.toUpperCase()] || 'TODO';
-    groups[BRAIN_STEP.indexOf(col.toLowerCase())].days[0].tasks.push(task);
+    groups[BRAIN_STEP.indexOf(brainColumn(task).toLowerCase())].days[0].tasks.push(task);
   }
   return groups;
 }
 
-async function brainGroups({ arrangement, from, days }: BrainLocation, filter: BrainFilter, today: string): Promise<{ groups: BrainGroup[]; truncated: boolean }> {
-  if (arrangement === 'columns') {
-    const { tasks, truncated } = await brain.tasks(filter);
-    return { groups: brainColumns(tasks), truncated };
-  }
+async function brainGroups({ arrangement, from, days }: BrainLocation, filter: BrainFilter, today: string): Promise<BrainGroup[]> {
+  if (arrangement === 'columns') return brainColumns(await brain.issues(filter));
   if (arrangement === 'open-tasks-by-state') {
-    const { tasks, truncated } = await brain.tasks(filter.state ? filter : { ...filter, state: 'open' });
     const states = new Map<string, BrainTask[]>();
-    for (const task of tasks) {
+    for (const task of await brain.issues(filter)) {
       if (brainTaskClosed(task)) continue;
-      const state = task.props.state.toUpperCase();
+      const state = brainState(task);
       const group = states.get(state);
       if (group) group.push(task); else states.set(state, [task]);
     }
@@ -113,26 +112,19 @@ async function brainGroups({ arrangement, from, days }: BrainLocation, filter: B
     };
     const groups = [...states].sort(([a], [b]) => order(a) - order(b) || a.localeCompare(b))
       .map(([id, tasks]) => ({ id, title: id, days: [{ tasks }] }));
-    return { groups: groups.length ? groups : [{ id: 'open', title: 'Open tasks', days: [] }], truncated };
+    return groups.length ? groups : [{ id: 'open', title: 'Open tasks', days: [] }];
   }
-  const start = from ?? today;
-  // Agenda has a tag filter but no q or state parameter: intersect by id, keeping brain's agenda order and reasons.
-  const [agenda, matches] = await Promise.all([
-    brain.agenda(start, days, filter.tag),
-    filter.q || filter.state ? brain.tasks(filter) : null,
-  ]);
-  const ids = matches && new Set(matches.tasks.map(t => t.id));
-  const keep = (tasks: BrainTask[] = []) => ids ? tasks.filter(t => ids.has(t.id)) : tasks;
+  const start = from ?? today, agenda = await brain.agenda(start, days, filter);
   const coming = Array.from({ length: days - 1 }, (_, index) => {
     const date = agendaDate(start, index + 1);
-    return { date, tasks: keep(agenda.dated[date]) };
+    return { date, tasks: agenda.dated[date] ?? [] };
   });
-  return { groups: [
-    { id: 'overdue', title: 'Overdue', days: [{ tasks: keep(agenda.overdue) }] },
-    { id: 'today', title: start === today ? 'Today' : 'Start day', days: [{ date: start, tasks: keep(agenda.dated[start]) }] },
+  return [
+    { id: 'overdue', title: 'Overdue', days: [{ tasks: agenda.overdue }] },
+    { id: 'today', title: start === today ? 'Today' : 'Start day', days: [{ date: start, tasks: agenda.dated[start] ?? [] }] },
     { id: 'coming', title: 'Coming days', days: coming },
-    { id: 'next', title: 'Next actions', days: [{ tasks: keep(agenda.next) }] },
-  ], truncated: matches?.truncated ?? false };
+    { id: 'next', title: 'Next actions', days: [{ tasks: agenda.next }] },
+  ];
 }
 function brainTasksShowing() { return BT.availability === 'online'; }
 function brainTasksChrome() {
@@ -155,7 +147,6 @@ function brainTasksChrome() {
     : BT.availability === 'offline' ? `brain is unavailable. ${BT.error}`.trim()
     : BT.writing ? 'Saving task…'
     : BT.error || (show && !BT.groups.length ? 'Loading brain tasks…' : [
-      show && BT.truncated ? 'Task list cut short: brain returned a page with no new tasks.' : '',
       BT.feedDown ? 'brain change feed unavailable. Refreshing periodically.' : '',
     ].filter(Boolean).join(' '));
   $('#tk-brain-filters')!.textContent = [BT.filter.q, BT.filter.tag && `tag: ${BT.filter.tag}`, BT.filter.state && `state: ${BT.filter.state}`].filter(Boolean).join(' · ');
@@ -173,7 +164,7 @@ function brainClearSnapshot() {
   if (hadFocus && VIEW === 'tasks') $('#v-tasks')!.focus({ preventScroll: true });
 }
 
-async function brainTasksArrange(arrangement: BrainArrangement, snapshot?: BrainTaskList, from = BT.location.from, days = BT.location.days) {
+async function brainTasksArrange(arrangement: BrainArrangement, snapshot?: BrainTask[], from = BT.location.from, days = BT.location.days) {
   const old = BT.location;
   if (!snapshot && old.arrangement === arrangement && old.from === from && old.days === days) {
     await (BT.queued || BT.refreshing || brainTasksRefresh());
@@ -185,10 +176,10 @@ async function brainTasksArrange(arrangement: BrainArrangement, snapshot?: Brain
   if (arrangement === 'week') brainResolveDay();
   brainSavePosition();
   brainClearSnapshot();
-  BT.error = ''; BT.truncated = false;
+  BT.error = '';
   if (snapshot) {
     BT.filter = brainEmptyFilter();
-    brainApplySnapshot(brainColumns(snapshot.tasks), snapshot.truncated, BT.today, '', 'online');
+    brainApplySnapshot(brainColumns(snapshot), BT.today, '', 'online');
     return;
   }
   brainTasksChrome();
@@ -205,11 +196,11 @@ async function openTaskAgenda(t: JsonObject): Promise<void> {
 export function brainTasksStart(targeted = false) {
   brainRestorePosition();
   BT.revealPosition = !targeted && !!(BT.rowKey || BT.day);
-  BT.today = brainToday(); BT.error = ''; BT.truncated = false;
+  BT.today = brainToday(); BT.error = '';
   BT.availability = 'checking';
   brainTasksChrome();
   if (!targeted) void brainTasksRefresh();
-  // A task newly hidden from this token disappears without a feed event; also recheck the UTC agenda date.
+  // A task newly hidden from this key disappears without a feed event; also recheck the UTC agenda date.
   BT.timer = window.setInterval(() => void brainTasksRefresh(), 60000);
   if (!hasTaskDraft()) brainDraft = null;
   else if (brainDraft?.parked) {
@@ -228,8 +219,9 @@ export function brainTasksStop() {
 function brainTasksFeed() {
   if (BT.availability === 'unconfigured') { BT.feed?.close(); BT.feed = null; return; }
   if (BT.feed && BT.feed.readyState !== EventSource.CLOSED) return;
-  const feed = BT.feed = brain.onTasksChanged(up => {
-    if (BT.feed !== feed) return;
+  const feed = BT.feed = brain.follow((up, change) => {
+    // A task that lost its tag is known by its ID.
+    if (BT.feed !== feed || change && !change.tags.includes('issue') && !BT.rows.some(row => change.ids.includes(row.task.id))) return;
     const refresh = up || !BT.feedDown;
     BT.feedDown = !up; brainTasksChrome();
     if (refresh) void brainTasksRefresh();
@@ -249,19 +241,19 @@ export function brainTasksRefresh(): Promise<void> | null {
 }
 async function brainTasksRead(generation: number) {
   const mount = brainMount, { location, filter } = BT, today = brainToday();
-  let groups: BrainGroup[] = [], truncated = false, error = '', availability: typeof BT.availability = 'online';
-  try { ({ groups, truncated } = await brainGroups(location, filter, today)); }
+  let groups: BrainGroup[] = [], error = '', availability: typeof BT.availability = 'online';
+  try { groups = await brainGroups(location, filter, today); }
   catch (e) {
     if (e instanceof BrainHttpError && e.code === 'brain_not_configured') availability = 'unconfigured';
     else if (e instanceof BrainHttpError && e.status === 400) error = e.message;
     else { availability = 'offline'; if (e instanceof BrainHttpError && e.code !== 'brain_unavailable') error = e.message; }
   }
   if (mount.aborted || VIEW !== 'tasks' || generation !== BT.readGeneration) return;
-  brainApplySnapshot(groups, truncated, today, error, availability);
+  brainApplySnapshot(groups, today, error, availability);
 }
 
-function brainApplySnapshot(groups: BrainGroup[], truncated: boolean, today: string, error: string, availability: typeof BT.availability) {
-  Object.assign(BT, { groups, truncated, today, error, availability });
+function brainApplySnapshot(groups: BrainGroup[], today: string, error: string, availability: typeof BT.availability) {
+  Object.assign(BT, { groups, today, error, availability });
   brainTasksChrome();
   if (brainTasksShowing()) brainTasksRender();
   else {
@@ -271,11 +263,11 @@ function brainApplySnapshot(groups: BrainGroup[], truncated: boolean, today: str
   brainTasksFeed();
 }
 function brainTaskMeta(t: BrainTask, isOverdue = false): [string, string?][] {
-  const { state, priority, scheduled, due } = t.props;
+  const [priority, scheduled, due] = ['priority', 'scheduled', 'due'].map(field => word(t.body[field]));
   const before = BT.arrangement === 'week' ? brainAgendaFrom() : BT.today;
   const overdue = (date: string) => !brainTaskClosed(t) && date.slice(0, 10) < before;
   const date = (label: string, value: string, over: boolean): [string, string?] => [label + ' ' + value + (over ? ' · overdue' : ''), over ? 'over' : ''];
-  const parts: [string, string?][] = [[state.toUpperCase()]];
+  const parts: [string, string?][] = [[brainState(t)]];
   if (priority) parts.push(['#' + priority, 'prio']);
   if (scheduled) parts.push(date('Scheduled', scheduled, !due && overdue(scheduled)));
   if (due) parts.push(date('Deadline', due, overdue(due)));
@@ -283,8 +275,10 @@ function brainTaskMeta(t: BrainTask, isOverdue = false): [string, string?][] {
     const reason = t.why === 'due+scheduled' ? 'due and scheduled' : t.why ?? (due ? 'due' : scheduled ? 'scheduled' : '');
     parts.push([reason ? `Overdue: ${reason}` : 'Overdue', 'over']);
   } else if (t.why) parts.push([t.why === 'due+scheduled' ? 'Due and scheduled' : t.why === 'due' ? 'Due' : t.why === 'scheduled' ? 'Scheduled' : t.why]);
-  if (t.tags.length) parts.push([t.tags.map(tag => '#' + tag).join(' ')]);
-  parts.push(['For: ' + (t.owner_title || t.owner || 'not reported')], ['By: ' + (t.created_by_title || t.created_by || 'not reported')]);
+  const tags = t.tags.filter(tag => tag !== 'issue'), waits = word(t.body.waiting_on);
+  if (tags.length) parts.push([tags.map(tag => '#' + tag).join(' ')]);
+  if (waits) parts.push(['Waits for: ' + waits]);
+  parts.push(['By: ' + (t.made_by || 'not reported')]);
   return parts;
 }
 function brainResolveDay() {
@@ -324,7 +318,7 @@ function brainTasksRender() {
         card.dataset.key = key; card.dataset.taskId = task.id; card.tabIndex = -1;
         const meta = el('div', 'tk-meta');
         meta.append(...brainTaskMeta(task, id === 'overdue').map(([text, cls]) => el('span', cls, text)));
-        const open = el('button', 'tk-ref', `task:${task.number}`); open.type = 'button'; open.title = 'Open task';
+        const open = el('button', 'tk-ref', brainRef(task)); open.type = 'button'; open.title = 'Open task';
         open.onclick = () => runCommand('wb-tasks-open', task.id);
         card.append(el('div', 'tk-t', task.title), meta, open);
         const feedback = BT.feedback.get(task.id);
@@ -421,8 +415,8 @@ function brainReturnToSource(open: ViewContext['open']) {
 }
 function brainTaskDetail(t: BrainTask, overdue = BT.selected?.task.id === t.id && BT.selected.group === 'overdue') {
   $('#tk-brain-detail-title')!.textContent = t.title;
-  $('.tk-detail-meta', brainDetail)!.textContent = [`task:${t.number}`, ...brainTaskMeta(t, overdue).map(([text]) => text)].join(' · ');
-  const { body, source } = brainTaskBody(t.body ?? '');
+  $('.tk-detail-meta', brainDetail)!.textContent = [brainRef(t), ...brainTaskMeta(t, overdue).map(([text]) => text)].join(' · ');
+  const { body, source } = brainTaskBody(word(t.body.text));
   $('.tk-body', brainDetail)!.textContent = body || '(No body)';
   brainDetailSource = source;
   brainShowSource(brainDetail, source);
@@ -443,8 +437,7 @@ function requireFreeTaskEditor() {
   if (hasTaskDraft() || BT.writing) throw new Error('Save or close the task editor first.');
 }
 
-// Brain has no single-task GET. Resolve the full ID against the service's own
-// paged snapshot before changing view, filter, selection, focus or open detail.
+// Resolve the full ID against all tasks, which are shown with it, before changing view, filter, selection, focus or open detail.
 export function prepareTaskTarget(t: JsonObject, signal: AbortSignal) {
   requireFreeTaskEditor();
   if (t.kind !== 'brain') return;
@@ -452,19 +445,19 @@ export function prepareTaskTarget(t: JsonObject, signal: AbortSignal) {
 }
 
 async function resolveTaskId(id: string, signal: AbortSignal) {
-  let snapshot: Awaited<ReturnType<typeof brain.tasks>>;
-  try { snapshot = await brain.tasks(brainEmptyFilter(), signal); }
+  let snapshot: BrainTask[];
+  try { snapshot = await brain.issues(brainEmptyFilter(), signal); }
   catch (e) {
     if (e instanceof BrainHttpError && e.code === 'brain_not_configured') throw new Error('brain is not configured.');
     throw new Error('Brain is unavailable.' + (e instanceof BrainHttpError ? ' ' + e.message : ''));
   }
-  const task = snapshot.tasks.find(t => t.id.toLowerCase() === id);
-  if (!task) throw new Error(snapshot.truncated ? 'Task not found in the partial Brain list.' : 'No visible Brain task with id ' + id);
+  const task = snapshot.find(t => t.id === id);
+  if (!task) throw new Error('No visible Brain task with id ' + id);
   requireFreeTaskEditor(); // A draft may have opened during the lookup.
   return async () => {
     requireFreeTaskEditor();
     const sequence = ++taskOpenSequence;
-    let row = BT.rows.find(r => r.task.id === task.id && r.task.revision === task.revision);
+    let row = BT.rows.find(r => r.task.id === task.id && r.task.base === task.base);
     if (!row || !brainTasksShowing()) {
       // Present the verified snapshot even if a filter or date range hid the task.
       await brainTasksArrange('columns', snapshot);
@@ -500,16 +493,16 @@ function brainTaskEdit(t: BrainTask | null, quick = '', hint = '', capture?: { b
   if (brainEditor.open || !brainTasksShowing()) return;
   if (brainFilter.open) brainFilter.close();
   if (brainDetail.open) brainDetail.close();
-  $('#tk-brain-editor-title')!.textContent = t ? `Edit task:${t.number}` : 'New brain task';
-  const priority = t?.props.priority ?? '';
+  $('#tk-brain-editor-title')!.textContent = t ? `Edit ${brainRef(t)}` : 'New brain task';
+  const priority = word(t?.body.priority);
   brainPriority.querySelector('[data-stored-priority]')?.remove();
   if (![...brainPriority.options].some(option => option.value === priority)) {
     const option = new Option(priority, priority);
     option.dataset.storedPriority = '';
     brainPriority.add(option);
   }
-  const { body, source } = capture ?? brainTaskBody(t?.body ?? '');
-  const values = { title: t?.title ?? quick.trim(), body, state: t?.props.state || 'todo', priority, scheduled: t?.props.scheduled || '', due: t?.props.due || '', add_tags: capture?.tags ?? '', remove_tags: '' };
+  const { body, source } = capture ?? brainTaskBody(word(t?.body.text));
+  const values = { title: t?.title ?? quick.trim(), body, state: t ? stateOf(t) : 'todo', priority, scheduled: word(t?.body.scheduled), due: word(t?.body.due), add_tags: capture?.tags ?? '', remove_tags: '' };
   for (const [key, value] of Object.entries(values)) brainField(brainEditorForm, key).value = value;
   // Text that came with the form, from quick capture or a selection, is as unsaved as typed text.
   brainDraft = { board: boardScope, parked: false, base: t, source, body, initialBody: brainField(brainEditorForm, 'body').value, start: capture || quick ? '' : brainFormText(), quick };
@@ -528,16 +521,18 @@ async function brainTaskWrite(t: BrainTask | null, fields: BrainFields): Promise
   brainTasksChrome();
   let failure: string | null = null;
   try {
-    const saved = await brain.saveTask(fields, t ?? undefined);
-    const message = saved.warning || (saved.date_list_ended ? 'Date list ended.' : '');
-    if (message) { BT.feedback.set(saved.id, message); BT.message = message; }
-    if (!t) toast(`Added task:${saved.number}.`);
+    const { add = [], remove = [], ...set } = fields, body: JsonObject = set;
+    const ends = ['done', 'cancelled'].includes(fields.state!);
+    if (fields.state && ends !== !!t?.body.resolved) body.resolved = ends ? new Date().toISOString() : null;
+    if (add.length || remove.length || !t) body.tags = [...new Set([...(t ? list(t.body.tags) : ['issue']), ...add])].filter(tag => !remove.includes(tag));
+    const { id } = await brain.save(t ? { ref: t.id, base: t.base, set: body } : { body });
+    if (!t) toast(`Added ${id.slice(-8)}.`);
   } catch (e) {
     failure = e instanceof BrainHttpError ? e.message : 'Could not reach brain. Check the current task before trying again.';
     BT.message = failure;
     if (t) BT.feedback.set(t.id, failure);
   } finally {
-    // Never move or rewrite a card from a draft. A repeat, refusal or ambiguous network failure can all differ from it.
+    // Never move or rewrite a card from a draft. A refusal or ambiguous network failure can all differ from it.
     await brainTasksRefresh();
     BT.writing = false;
     if (VIEW === 'tasks' && !brainMount.aborted) brainTasksChrome();
@@ -545,7 +540,7 @@ async function brainTaskWrite(t: BrainTask | null, fields: BrainFields): Promise
   return failure;
 }
 function brainTaskCycle(t: BrainTask, back: boolean) {
-  const i = BRAIN_STEP.indexOf((BRAIN_COLUMN[t.props.state.toUpperCase()] || 'TODO').toLowerCase());
+  const i = BRAIN_STEP.indexOf(brainColumn(t).toLowerCase());
   void brainTaskWrite(t, { state: BRAIN_STEP[(i + (back ? 3 : 1)) % 4] });
 }
 function brainOpenFilter() {
@@ -649,7 +644,7 @@ function brainQuickFields(text: string): BrainFields | null {
     if (field in fields || day.startsWith('0000') || !Number.isFinite(+date) || date.toISOString().slice(0, 10) !== day) return null;
     fields[field] = day;
   }
-  if (tags.length) fields.tags = tags;
+  if (tags.length) fields.add = tags;
   return fields;
 }
 
@@ -779,20 +774,20 @@ async function brainSubmitEditor() {
   if (!t || title !== t.title) fields.title = title.trim();
   if (!t || body !== draft.initialBody) {
     const text = body === draft.initialBody ? draft.body : body;
-    if (draft.source) fields.body = text + BRAIN_SOURCE_FOOTER + JSON.stringify(draft.source);
-    else if (t || text) fields.body = text;
+    if (draft.source) fields.text = text + BRAIN_SOURCE_FOOTER + JSON.stringify(draft.source);
+    else if (t || text) fields.text = text;
   }
-  if (!t || state !== t.props.state) fields.state = state;
+  if (!t || state !== stateOf(t)) fields.state = state;
   const priority = brainPriority.value;
-  if (priority !== (t?.props.priority ?? '')) fields.priority = priority || null;
+  if (priority !== word(t?.body.priority)) fields.priority = priority || null;
   for (const key of ['due', 'scheduled'] as const) {
     const v = value(key).trim() || null;
-    if (t ? v !== (t.props[key] || null) : v) fields[key] = v;
+    if (t ? v !== (word(t.body[key]) || null) : v) fields[key] = v;
   }
   const tags = (key: string) => value(key).split(/[\s,]+/).filter(Boolean);
   const add = tags('add_tags'), remove = tags('remove_tags');
-  if (add.length) fields[t ? 'add_tags' : 'tags'] = add;
-  if (t && remove.length) fields.remove_tags = remove;
+  if (add.length) fields.add = add;
+  if (t && remove.length) fields.remove = remove;
   if (t && !Object.keys(fields).length) { brainEditor.close(); return; }
   const focused = document.activeElement as HTMLElement | null;
   brainEditorForm.inert = true;

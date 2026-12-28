@@ -16,6 +16,7 @@ import { mountAgentTree, type AgentTree } from './agent-tree';
 import { ago as agoShort } from './agent-tree-rows';
 import { closeNote, finishedRender, finishedSoon, mountFinished, noteShown, openNote } from './finished';
 import { closeMade, madeOpen, madeRender, madeShown, mountMade } from './made';
+import { closeUnseen, unseenOpen, unseenShown } from './unseen';
 import { G, graphRebuild, graphSelect } from './graph';
 import type { ViewContext } from './registry';
 import { OBS, openObservedTerminal, sessionClient, type SessionViewer } from './sessions';
@@ -489,7 +490,7 @@ function meshSelect(id: string, commit = false, target?: SessionTarget): void {
     });
     expand(all);
   }
-  closeNote(); closeMade();
+  closeNote(); closeMade(); closeUnseen();
   if (commit || target) $('#v-agents')!.classList.add('detail-open');
   MESH.open = id; meshRender(commit);
   $(`#mesh-list .mesh-row[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -501,7 +502,7 @@ function meshSelect(id: string, commit = false, target?: SessionTarget): void {
 }
 export function meshBack(): void {
   $('#v-agents')!.classList.remove('detail-open');
-  if (openNote || madeOpen) { closeNote(); closeMade(); meshRender(); }
+  if (openNote || madeOpen || unseenOpen()) { closeNote(); closeMade(); closeUnseen(); meshRender(); }
   if (MESH_PANE.committed || MESH_PANE.terminal) {
     MESH_PANE.committed = false; MESH_PANE.terminal = false; meshRender();
   }
@@ -574,9 +575,10 @@ export function meshRender(commit = false): void {
   for (const name of MESH_GROUPS.keys()) if (!groups.has(name)) MESH_GROUPS.delete(name);
   if (!lines.length && !box.children.length) box.append(el('p', 'muted', 'A session shows here when a harness on any host of the mesh reports to this hub, or when an agent card starts.'));
   const selected = lines.find(l => l.r.id === MESH.open)?.r;
-  if (openNote || madeOpen) meshClose();
+  if (openNote || madeOpen || unseenOpen()) meshClose();
   if (openNote && noteShown($('#mesh-detail')!)) { /* a closing record is read instead */ }
   else if (madeOpen) madeShown($('#mesh-detail')!);
+  else if (unseenOpen()) unseenShown($('#mesh-detail')!);
   else if (selected) {
     if (selected.id !== MESH_PANE.row) meshDetail(selected);
     if (commit) MESH_PANE.committed = true;
