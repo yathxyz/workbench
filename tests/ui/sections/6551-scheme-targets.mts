@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
+import { TASK_LIST } from '../brain.mts';
 import { H, dpage, tidied } from '../daemon.mts';
 import { ReviewBrain, basic, uuid } from '../review-brain.mts';
 import { artifactContent, check, section, until } from '../shared.mts';
@@ -37,8 +38,8 @@ await section('Frame-local Scheme opens every built-in view on its requested dat
   const notes = fixtureNotes();
   const noteName = 'Navigation reference', noteText = 'Mark the delivery route before noon.';
   const question = 'What is element number one?';
-  const task = { id: '0194a000-0000-7000-8000-000000006551', number: '20261201-151207', revision: 1,
-    title: 'Review the delivery schedule', body: 'Confirm the pickup window with the receiving team.', props: { state: 'next' }, tags: ['logistics'] };
+  const task = { id: '0194a000-0000-7000-8000-000000006551', place: 'document', change: 1, base: 1,
+    title: 'Review the delivery schedule', body: { text: 'Confirm the pickup window with the receiving team.', state: 'next' }, tags: ['issue', 'logistics'] };
   const report = async (id: string, text?: string) => {
     const r = await fetch(H.api + '/v1/events', {
       method: 'POST', headers: { Authorization: 'Bearer ' + fs.readFileSync(H.apiTokenFiles.near, 'utf8').trim(), 'Content-Type': 'application/json' },
@@ -54,7 +55,7 @@ await section('Frame-local Scheme opens every built-in view on its requested dat
       basic(1, 'Which river flows through Paris?', 'Seine', { decks: [decks[0].id], props: { card_kind: 'type' } }),
       basic(2, question, 'Hydrogen', { decks: [decks[1].id], props: { card_kind: 'type' } }),
     ], decks).install(p);
-    await p.route('**/api/brain/tasks?*', r => r.fulfill({ json: { tasks: [task] } }));
+    await p.route(TASK_LIST, r => r.fulfill({ json: { found: [task] } }));
     await p.route('**/api/brain/changes', r => r.fulfill({ status: 204 }));
     const files = {
       source: notes.write('caller.md', 'Evaluate in this frame.'),
@@ -139,7 +140,7 @@ await section('Frame-local Scheme opens every built-in view on its requested dat
     await open('tasks', { kind: 'brain', id: task.id });
     const detail = p.getByRole('dialog', { name: task.title, exact: true });
     await detail.waitFor();
-    check('Scheme Tasks opens the requested Brain task’s detail', await detail.getByText(task.body, { exact: true }).isVisible() &&
+    check('Scheme Tasks opens the requested Brain task’s detail', await detail.getByText(task.body.text, { exact: true }).isVisible() &&
       await p.locator(`#tk-brain .tk-card.on[data-task-id="${task.id}"]`).count() === 1);
     await detail.getByRole('button', { name: 'Close', exact: true }).click();
 

@@ -2,12 +2,11 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
-import { startBrain } from '../brain.mts';
+import { TASK_LIST, startBrain, type Doc } from '../brain.mts';
 import { H, ORIGIN, harnessCtl, newDaemonPage } from '../daemon.mts';
 import { TMP, check, section } from '../shared.mts';
 
 const missing = '0194a000-0000-7000-8000-000000008130';
-const taskList = '/api/brain/tasks';
 
 await section('Task links and frame Scheme navigate only to an exact Brain task', async () => {
   const token = randomBytes(32).toString('hex'), tokenFile = path.join(TMP, 'brain-task-links-token');
@@ -21,13 +20,12 @@ await section('Task links and frame Scheme navigate only to an exact Brain task'
 
     const title = 'Confirm the delivery';
     const { upcoming, now } = f;
-    upcoming.title = now.title = title;
-    upcoming.body = 'Confirm the morning delivery.';
-    now.body = 'Confirm the evening delivery.';
+    f.edit(upcoming.id, { title, text: 'Confirm the morning delivery.' });
+    f.edit(now.id, { title, text: 'Confirm the evening delivery.' });
     const dir = notes = fs.mkdtempSync(path.join(H.notesDir, 'task-links-'));
-    const makeSource = (ext: 'md' | 'org', task: typeof upcoming) => {
+    const makeSource = (ext: 'md' | 'org', task: Doc) => {
       const file = `${path.basename(dir)}/links.${ext}`;
-      const lines = [task.id, missing, task.id, task.number].map(id => ext === 'md'
+      const lines = [task.id, missing, task.id, '20261201-151207'].map(id => ext === 'md'
         ? `[${title}](task:${id})` : `[[task:${id}][${title}]]`);
       fs.writeFileSync(path.join(H.notesDir, file), lines.join('\n'));
       return { file, lines };
@@ -76,20 +74,17 @@ await section('Task links and frame Scheme navigate only to an exact Brain task'
       if (dispatched !== true) throw new Error('Scheme did not dispatch the Tasks target');
     };
     const detail = p.getByRole('dialog', { name: title, exact: true });
-    const opened = async (label: string, task: typeof upcoming, action: () => Promise<void>) => {
+    const opened = async (label: string, task: Doc, action: () => Promise<void>) => {
       await action();
       await detail.waitFor();
       check(`${label} opens the exact Brain task despite duplicate titles`,
-        await detail.locator('.tk-body').innerText() === task.body &&
+        await detail.locator('.tk-body').innerText() === task.body.text &&
         await p.locator(`#tk-brain .tk-card.on[data-task-id="${task.id}"]`).isVisible());
       await detail.getByRole('button', { name: 'Close', exact: true }).click();
     };
     const rejected = async (label: string, file: string, action: () => Promise<void>, unavailable = false) => {
       const before = await snapshot();
-      const [reply] = await Promise.all([p.waitForResponse(r => {
-        const url = new URL(r.url());
-        return url.origin === ORIGIN && (url.pathname === taskList || url.pathname.startsWith(taskList + '/')) && r.request().method() === 'GET';
-      }), action()]);
+      const [reply] = await Promise.all([p.waitForResponse(TASK_LIST), action()]);
       await p.locator('#toast.show').getByText(unavailable ? /brain is unavailable/i : /no visible brain task|task.*not found/i).waitFor();
       const after = await snapshot();
       check(`${label} leaves the original text, point, and focus intact`,
@@ -111,18 +106,18 @@ await section('Task links and frame Scheme navigate only to an exact Brain task'
     }
 
     await open(md, 3);
-    const taskReads = () => f.log.filter(r => r.method === 'GET' && r.path.startsWith('/v1/tasks')).length;
+    const taskReads = () => f.log.filter(r => TASK_LIST.test(`${r.path}?${r.query}`)).length;
     const beforeNumber = await snapshot(), reads = taskReads();
     await followMd();
     await p.locator('#v-editor .ed-echo').filter({ hasText: 'A task: link requires the full Brain task ID.' }).waitFor();
-    check('A display task number is not an implicit lookup or a different destination',
+    check('The number of an older task is not an implicit lookup or a different destination',
       beforeNumber.file === md.file && JSON.stringify(await snapshot()) === JSON.stringify(beforeNumber) && taskReads() === reads);
 
     await opened('Frame Scheme', upcoming, () => scheme(upcoming.id));
     await open(md, 1);
     await rejected('Frame Scheme with an unknown ID', md.file, () => scheme(missing));
     check('Explicit task navigation never falls back to edwind or an external page, and writes no task',
-      !daemonBrain.length && !popups.length && !f.writes.length, { daemonBrain, popups: popups.length, writes: f.writes });
+      !daemonBrain.length && !popups.length && !f.saves.length, { daemonBrain, popups: popups.length, saves: f.saves });
   } finally {
     try { await page?.close(); }
     finally {

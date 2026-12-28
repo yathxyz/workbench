@@ -47,15 +47,15 @@ await section('A task form keeps its text through a change of the view (N103)', 
     // An agent opens another view while the owner edits a stored task.
     await p.locator(`#tk-brain .tk-card[data-task-id="${f.next.id}"]`).click(); await p.keyboard.press('e');
     await field(p, 'Body').fill('The owner was here.');
-    const revision = f.next.revision;
+    const base = f.next.change;
     await p.evaluate(() => window.__canvas.AGENT_TOOLS.find((t: AgentTool) => t.name === 'open_view').run({ view: 'canvas' }));
     await open(p, 'tasks');
     const edited = await form(p);
-    check('The form of a stored task is there again after an agent opened another view', edited?.body === 'The owner was here.' && edited.title === f.next.title, edited);
+    check('The form of a stored task is there again after an agent opened another view', edited?.body === 'The owner was here.' && edited.title === f.next.body.title, edited);
     if (edited) {
       await online(p);
       await save(p); await editor(p).waitFor({ state: 'hidden' });
-      check('and saves against the revision that was edited', f.writes.at(-1)?.body.expect_revision === revision && f.tasks.get(f.next.id)?.body === 'The owner was here.', f.writes.at(-1));
+      check('and saves on top of the state that was edited', f.saves.at(-1)?.save.base === base && f.next.body.text === 'The owner was here.', f.saves.at(-1));
     }
 
     await newTask(p);
@@ -69,14 +69,14 @@ await section('A task form keeps its text through a change of the view (N103)', 
 
     // The view changes while the save is under way.
     for (const refused of [false, true]) {
-      const release = Promise.withResolvers<void>(), url = ORIGIN + '/api/brain/tasks';
+      const release = Promise.withResolvers<void>(), url = ORIGIN + '/api/brain/save';
       await p.route(url, async route => { await release.promise; await route.continue(); });
+      f.refusing.request = (_, path) => refused && path === '/v1/save' ? 'the fixture refuses this save' : undefined;
       try {
         await newTask(p);
         await field(p, 'Title').fill(refused ? 'Refused while away' : 'Saved while away');
-        if (refused) await field(p, 'Scheduled').fill('not a date');
-        const sent = p.waitForRequest(r => r.url() === url && r.method() === 'POST');
-        const answered = p.waitForResponse(r => r.url() === url && r.request().method() === 'POST');
+        const sent = p.waitForRequest(url);
+        const answered = p.waitForResponse(url);
         await save(p); await sent;
         await open(p, 'canvas');
         release.resolve(); await (await answered).finished();
@@ -85,10 +85,10 @@ await section('A task form keeps its text through a change of the view (N103)', 
         const kept = await form(p);
         if (refused) {
           check('A save refused while away leaves the form with its text and the reason', kept?.title === 'Refused while away' &&
-            await editor(p).locator('.tk-form-message').textContent() === 'invalid task date' && await editor(p).locator('form:not([inert])').count() === 1, kept);
+            await editor(p).locator('.tk-form-message').textContent() === 'the fixture refuses this save' && await editor(p).locator('form:not([inert])').count() === 1, kept);
           if (kept) await p.keyboard.press('Escape');
         } else check('A form saved while away is not brought back', !kept, kept);
-      } finally { release.resolve(); await p.unroute(url); }
+      } finally { f.refusing.request = undefined; release.resolve(); await p.unroute(url); }
     }
   } finally {
     await p.evaluate(async cards => { await window.__canvas.openView('canvas'); for (const id of cards) window.__canvas.removeNode(id); }, cards);

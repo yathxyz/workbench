@@ -65,6 +65,8 @@ def configs(args, dirs, listen, origin, credentials, env):
     if args.brain_url:
         # wb-web reads the token from this path itself, as with the module's credential file.
         web_cfg["brain"] = {"url": args.brain_url, "tokenFile": args.brain_token_file}
+        if args.brain_cards_url:
+            web_cfg["brain"]["cardsUrl"] = args.brain_cards_url
         edit_cfg["refusePaths"].append(args.brain_token_file)  # keep it out of editor buffers
     for name, cfg in (("wb-hub", hub_cfg), ("edwind", edit_cfg), ("wb-web", web_cfg)):
         dirs.runtime_file(name + ".json", json.dumps(cfg, default=os.fspath))
@@ -134,13 +136,18 @@ def check_services(args):
         raise ValueError("--agent-hub-url must use HTTPS unless its host is loopback (edwind's rule)")
     if args.brain_allow_http and not args.brain_url:
         raise ValueError("--brain-allow-http needs --brain-url")
-    if args.brain_url and urlsplit(args.brain_url).scheme.lower() != "https" \
-            and not is_loopback(args.brain_url):
+    if args.brain_cards_url:
+        if not args.brain_url:
+            raise ValueError("--brain-cards-url needs --brain-url")
+        args.brain_cards_url = service_url(args.brain_cards_url, "--brain-cards-url")
+    for name, url in (("--brain-url", args.brain_url), ("--brain-cards-url", args.brain_cards_url)):
+        if not url or urlsplit(url).scheme.lower() == "https" or is_loopback(url):
+            continue
         if not args.brain_allow_http:
-            raise ValueError("--brain-url uses plain HTTP to a non-loopback host, which sends the token "
+            raise ValueError(f"{name} uses plain HTTP to a non-loopback host, which sends the token "
                              "in clear; use HTTPS, or --brain-allow-http on a trusted network")
         print("workbench-local: warning: the Brain token goes over plain HTTP to "
-              f"{urlsplit(args.brain_url).hostname}", file=sys.stderr)
+              f"{urlsplit(url).hostname}", file=sys.stderr)
     if args.agent_hub_steer and not args.agent_hub_url:
         raise ValueError("--agent-hub-steer needs --agent-hub-url")
 
@@ -281,6 +288,9 @@ def main():
     parser.add_argument("--brain-token-file", metavar="FILE",
                         help="absolute path of your own Brain bearer token file, mode 600 or 400, not a "
                              "symlink; wb-web reads it, the launcher does not")
+    parser.add_argument("--brain-cards-url", metavar="URL",
+                        help="base URL of the second brain's helper `cards`, for Review; the same token "
+                             "and the same rule for HTTP")
     parser.add_argument("--brain-allow-http", action="store_true",
                         help="allow plain HTTP to a non-loopback Brain (the token travels in clear); "
                              "only on a trusted network")

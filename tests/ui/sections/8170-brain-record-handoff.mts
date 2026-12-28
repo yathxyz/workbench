@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { H, ORIGIN, newDaemonPage } from '../daemon.mts';
-import { withRecordService } from '../record-service.mts';
+import { ofRecords, withRecordService } from '../record-service.mts';
 import { check, section } from '../shared.mts';
 
 await section('Frame-local record navigation keeps Brain UUIDs and Org identifiers distinct', () => withRecordService(async f => {
@@ -10,7 +10,7 @@ await section('Frame-local record navigation keeps Brain UUIDs and Org identifie
   const { id } = f.record, origin = new URL(ORIGIN).origin, requests: string[] = [], daemon: string[] = [];
   try {
     p.on('request', r => {
-      if (new URL(r.url()).pathname.includes('/api/brain/')) requests.push(r.method() + ' ' + r.url());
+      if (ofRecords(r.url()) || r.method() !== 'GET' && r.url().includes('/api/brain/')) requests.push(r.method() + ' ' + r.url());
     });
     p.on('websocket', ws => {
       if (ws.url().endsWith('/edit')) ws.on('framesent', ({ payload }) => {
@@ -39,7 +39,7 @@ await section('Frame-local record navigation keeps Brain UUIDs and Org identifie
       const detail = p.locator(`#records-detail[data-record-id="${record.id}"]`);
       await detail.waitFor();
       check(label, await p.locator('body').getAttribute('data-view') === 'records' &&
-        await detail.locator('#records-body').textContent() === record.body);
+        await detail.locator('#records-body').textContent() === record.body.text);
     };
     await source('md', 'brain:' + id);
     await p.keyboard.press('Enter');
@@ -49,7 +49,7 @@ await section('Frame-local record navigation keeps Brain UUIDs and Org identifie
     await shown('Org id: resolves the Org identifier, not the identically spelled record UUID', f.related);
     await source('md', 'brain:markdown-id:' + id);
     await p.keyboard.press('Enter');
-    await shown('An Edwin projected Markdown link resolves its identifier, not the matching Org ID or UUID', f.imported);
+    await shown('A Markdown link of Edwin resolves its identifier, not the matching Org ID or UUID', f.imported);
     await source('md', 'id:' + id);
     await p.keyboard.press('Enter');
     await shown('An explicit id: in Markdown still opens the imported Org identifier', f.related);
@@ -72,7 +72,7 @@ await section('Frame-local record navigation keeps Brain UUIDs and Org identifie
       ['remote Org address', `'((kind . "org-id") (id . "https://elsewhere.invalid/ref"))`, 'Org identifier'],
       ['credential', `'((kind . "held-notes") (token . "synthetic"))`, 'Unexpected'],
       ['service override', `'((kind . "brain-search") (q . "tag:green") (url . "https://elsewhere.invalid"))`, 'Unexpected'],
-      ['save operation', `'((kind . "held-note") (id . "${id}") (body . "replace") (expect_revision . 1))`, 'Unexpected'],
+      ['save operation', `'((kind . "held-note") (id . "${id}") (text . "replace") (base . 1))`, 'Unexpected'],
       ['malformed query', `'((kind . "brain-search") (q . ("tag:green")))`, 'field: q'],
     ]) {
       await scheme(target);
@@ -82,9 +82,9 @@ await section('Frame-local record navigation keeps Brain UUIDs and Org identifie
     check('Malformed and oversized descriptors made no Brain request', requests.length === reads);
 
     const pause = Promise.withResolvers<void>();
-    const recordURL = ORIGIN + `/api/brain/records/${id}`;
-    await p.route(recordURL, async r => { const response = await r.fetch(); await pause.promise; await r.fulfill({ response }); });
-    const lookup = p.waitForRequest(r => r.url() === recordURL);
+    const recordURL = ORIGIN + `/api/brain/show/${id}?`;
+    await p.route(url => url.href.startsWith(recordURL), async r => { const response = await r.fetch(); await pause.promise; await r.fulfill({ response }); });
+    const lookup = p.waitForRequest(r => r.url().startsWith(recordURL));
     const opening = p.evaluate(id => window.__canvas.openView('records', { kind: 'brain', id }), id);
     try {
       await lookup;

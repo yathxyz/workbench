@@ -186,6 +186,7 @@ let
         inherit (cfg.brain) url;
         tokenFile = "/run/credentials/workbench-web.service/brain-token";
       }
+      // lib.optionalAttrs (cfg.brain.cardsUrl != null) { inherit (cfg.brain) cardsUrl; }
       // lib.optionalAttrs (cfg.brain.acknowledgeTokenFile != null) {
         acknowledgeTokenFile = "/run/credentials/workbench-web.service/brain-acknowledge-token";
       };
@@ -779,19 +780,25 @@ in
         type = types.nullOr types.str;
         default = null;
         example = "https://brain.example.org/services/brain/";
-        description = "Brain HTTP(S) base URL for Tasks and Brain records. Include any upstream mount path. Use plain HTTP only on a trusted network such as WireGuard. Set together with brain.tokenFile; null disables the integration.";
+        description = "HTTP(S) base URL of the second brain, for Tasks, Records and what Agents shows of it. Include any upstream mount path. Use plain HTTP only on a trusted network such as WireGuard. Set together with brain.tokenFile; null disables the integration.";
+      };
+      cardsUrl = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "http://127.0.0.1:7679";
+        description = "HTTP(S) base URL of the second brain's helper `cards`, for the flashcards in Review and for artifacts that read which are due. It is sent the key of brain.tokenFile. Needs brain.url; null leaves Review without cards, and it says so.";
       };
       tokenFile = mkOption {
         type = types.nullOr types.str;
         default = null;
         example = "/run/secrets/workbench-brain-token";
-        description = "Absolute path as a string (not a Nix path literal) to the Brain bearer token file, loaded into wb-web with LoadCredential. Tasks needs task access and the change feed. The journal and due flashcards that an artifact may read need a token that is not limited to tasks. Records uses only the reads and held-note edits already permitted to this token; an unavailable operation does not obtain another credential.";
+        description = "Absolute path as a string (not a Nix path literal) to the Brain bearer token file, loaded into wb-web with LoadCredential. Every signed-in user of Workbench reads and writes with this key, so what it may see and change is what they may. What the owner confirmed takes a key in the name of the owner's own.";
       };
       acknowledgeTokenFile = mkOption {
         type = types.nullOr types.str;
         default = null;
         example = "/run/secrets/workbench-brain-acknowledge-token";
-        description = "Absolute path as a string (not a Nix path literal) to a second Brain bearer token file, loaded into wb-web with LoadCredential and used only for what the owner alone may say: that they have read a finished session's closing record, or have seen or answered a page or build. Its client acts as the owner and may acknowledge. Null shows the records without a way to mark them as read.";
+        description = "Absolute path as a string (not a Nix path literal) to a second Brain bearer token file, loaded into wb-web with LoadCredential and used only for what the owner alone may say: that they have read a finished session's closing record, or have seen or answered a page or build, or have seen what changed. Use a key that may set only the fields `seen` and `answered`. Null shows the records without a way to mark them as read.";
       };
     };
 
@@ -973,15 +980,8 @@ in
         message = "services.workbench.brain.acknowledgeTokenFile must be an absolute path string, set together with brain.url and brain.tokenFile.";
       }
       {
-        assertion =
-          cfg.brain.url == null
-          || (
-            builtins.match "https?://[^/@?#[:space:][:cntrl:]]+(/[^?#[:space:][:cntrl:]]*)?" (
-              lib.toLower cfg.brain.url
-            ) != null
-            && !(lib.hasInfix "\\" cfg.brain.url)
-          );
-        message = "services.workbench.brain.url must be an absolute HTTP(S) base URL without credentials, query, or fragment.";
+        assertion = cfg.brain.cardsUrl == null || brainEnabled;
+        message = "services.workbench.brain.cardsUrl needs brain.url and brain.tokenFile.";
       }
       {
         assertion = lib.all isName (lib.attrNames cfg.api.clients);
@@ -1060,7 +1060,18 @@ in
           lib.concatStringsSep ", " (lib.attrNames childSetEnv ++ fixedChildEnv)
         }; the module or the hub sets them.";
       }
-    ];
+    ]
+    ++ map (name: {
+      assertion =
+        cfg.brain.${name} == null
+        || (
+          builtins.match "https?://[^/@?#[:space:][:cntrl:]]+(/[^?#[:space:][:cntrl:]]*)?" (
+            lib.toLower cfg.brain.${name}
+          ) != null
+          && !(lib.hasInfix "\\" cfg.brain.${name})
+        );
+      message = "services.workbench.brain.${name} must be an absolute HTTP(S) base URL without credentials, query, or fragment.";
+    }) [ "url" "cardsUrl" ];
 
     users.users = lib.optionalAttrs distinctWorker {
       ${worker} = {

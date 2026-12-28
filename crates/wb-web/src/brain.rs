@@ -1,408 +1,169 @@
-//! The browser's narrow interface to Brain. The upstream origin and
-//! credential are server-side; only the fields needed by the views cross it.
+//! The one client of the second brain (its `API.md` is the contract), and what the page may ask
+//! of it. The address and the keys stay here. The page speaks the same API through these routes;
+//! what a key may see and change is the service's own rule.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::Duration;
 
-use axum::extract::State;
+use axum::extract::{RawQuery, State};
 use axum::http::{Method, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream;
-use serde::de::{DeserializeOwned, IgnoredAny};
-use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::json;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use tokio::fs::File;
 use tokio::io::AsyncReadExt;
-use tokio::sync::watch;
-use tokio::time::{Instant, sleep, sleep_until, timeout};
-use uuid::Uuid;
+use tokio::sync::{broadcast, watch};
+use tokio::time::{sleep, timeout};
 
 use crate::AppState;
 use crate::config::BrainConfig;
-use crate::http::{ApiError, ApiQuery, Body, Param};
+use crate::http::{ApiError, Body, Param};
+use crate::observed::TaskIs;
+use crate::util::{now_ms, rfc3339};
 
-mod artifacts;
+mod cards;
 mod finished;
-mod records;
 
-const TASKS: &str = "v1/tasks";
-const AGENDA: &str = "v1/agenda";
-const DUE: &str = "v1/due";
-const CHANGES: &str = "v1/changes";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-const POLL_TIMEOUT: Duration = Duration::from_secs(60); // Brain waits at most 50 seconds.
+const WAIT: &str = "50"; // seconds
+const POLL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Between two questions when the first brought nothing, should the service not hold them.
+const EMPTY_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const RETRY_INITIAL: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(30);
-const EMPTY_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const TOKEN_MAX: usize = 4 << 10;
-const ERROR_MAX: usize = 64 << 10;
-const RESPONSE_MAX: usize = 16 << 20;
+const RESPONSE_MAX: usize = 32 << 20;
+/// Changes that a page may be behind before it is told to read all anew.
+const BEHIND: usize = 64;
+/// The document that says up to when the owner has seen what changed.
+const MARK: &str = "seen-until";
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/brain/tasks", get(list).post(create))
-        .route("/brain/tasks/{id}", patch(update))
-        .route("/brain/agenda", get(agenda))
-        .route("/brain/due", get(due))
+        .route("/brain/find", get(find))
+        .route("/brain/show/{*ref}", get(show))
+        .route("/brain/save", post(save))
+        .route("/brain/seen", get(mark).post(seen))
         .route("/brain/changes", get(changes))
-        .merge(records::routes())
         .merge(finished::routes())
-        .merge(artifacts::routes())
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ListQuery {
-    state: Option<String>,
-    tag: Option<String>,
-    q: Option<String>,
-    limit: Option<String>,
-    offset: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AgendaQuery {
-    from: Option<String>,
-    days: Option<String>,
-    tag: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DueQuery {
-    limit: Option<String>,
-    tz: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NoQuery {}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Create {
-    title: String,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    body: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    tags: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    state: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    priority: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    due: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    scheduled: Option<String>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Update {
-    expect_revision: u64,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    title: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    body: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    add_tags: Option<Vec<String>>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    remove_tags: Option<Vec<String>>,
-    // Brain distinguishes an omitted prop (leave as is) from `null` (clear).
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    state: Option<Option<String>>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    priority: Option<Option<String>>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    due: Option<Option<String>>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    scheduled: Option<Option<String>>,
-}
-
-fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<T>, D::Error> {
-    T::deserialize(deserializer).map(Some)
-}
-
-fn write_body<T: DeserializeOwned>(body: &[u8], message: &'static str) -> Result<T, Error> {
-    // Serde also accepts structs as positional arrays; these routes accept named fields only.
-    if body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
-        return Err(Error::BadRequest(message));
-    }
-    serde_json::from_slice(body).map_err(|_| Error::BadRequest(message))
-}
-
-#[derive(Deserialize, Serialize)]
-struct Task {
-    #[serde(deserialize_with = "task_id")]
-    id: String,
-    #[serde(deserialize_with = "task_number")]
-    number: String,
-    title: String,
-    #[serde(default, deserialize_with = "empty_if_null")]
-    body: String,
-    props: TaskProps,
-    tags: Vec<String>,
-    revision: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    created_by: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    created_by_title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    owner: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    owner_title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    trust: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    warning: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    date_list_ended: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    why: Option<String>,
-}
-
-fn task_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    let id = String::deserialize(deserializer)?;
-    Uuid::parse_str(&id).map_err(serde::de::Error::custom)?;
-    Ok(id)
-}
-
-fn task_number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Number {
-        Text(String),
-        Legacy(u64),
-    }
-
-    Ok(match Number::deserialize(deserializer)? {
-        Number::Text(text) => text,
-        Number::Legacy(number) => number.to_string(),
-    })
-}
-
-fn empty_if_null<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
-}
-
-#[derive(Deserialize, Serialize)]
-struct TaskProps {
-    #[serde(serialize_with = "serialize_state")]
-    state: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    priority: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    due: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    scheduled: Option<String>,
-}
-
-fn serialize_state<S: serde::Serializer>(
-    state: &Option<String>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(state.as_deref().unwrap_or("todo"))
-}
-
-#[derive(Deserialize, Serialize)]
-struct TaskList {
-    tasks: Vec<Task>,
-}
-
-#[derive(Deserialize, Serialize)]
-struct Agenda {
-    overdue: Vec<Task>,
-    #[serde(deserialize_with = "by_date")]
-    dated: BTreeMap<String, Vec<Task>>,
-    next: Vec<Task>,
-}
-
-/// Brain lists the days as `[{date, tasks}]`; the browser looks them up by date. A task due and
-/// scheduled on one day comes as two rows in a row, and the browser gets it once.
-fn by_date<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<BTreeMap<String, Vec<Task>>, D::Error> {
-    #[derive(Deserialize)]
-    struct Day {
-        date: String,
-        tasks: Vec<Task>,
-    }
-
-    let mut days = Vec::<Day>::deserialize(deserializer)?;
-    for day in &mut days {
-        day.tasks.dedup_by(|row, kept| {
-            let same = row.id == kept.id;
-            if same {
-                kept.why = Some("due+scheduled".to_owned());
-            }
-            same
-        });
-    }
-    Ok(days.into_iter().map(|day| (day.date, day.tasks)).collect())
-}
-
-#[derive(Deserialize, Serialize)]
-struct Due {
-    counts: DueCounts,
-    cards: Vec<DueCard>,
-}
-
-#[derive(Deserialize, Serialize)]
-struct DueCounts {
-    due: u64,
-    new: u64,
-    learning: u64,
-    reviewed_today: u64,
-    total: u64,
-}
-
-#[derive(Deserialize, Serialize)]
-struct DueCard {
-    id: String,
-    front: Option<String>,
-    back: Option<String>,
-    decks: Vec<Deck>,
-    state: String,
-    due_at: Option<String>,
-}
-
-#[derive(Deserialize, Serialize)]
-struct Deck {
-    id: String,
-    title: Option<String>,
+        .merge(cards::routes())
 }
 
 pub(crate) enum Error {
     NotConfigured,
+    /// The address of the flashcards is not set.
+    NoCards,
     Unavailable,
-    /// It answered, in a form that this version does not read.
-    Unreadable(StatusCode),
     BadRequest(&'static str),
-    RecordNotFound,
-    NoteConflict,
-    FixedRefusal(StatusCode, &'static str),
-    Refused(StatusCode, String),
+    /// In the service's words, empty when something else answered.
+    NotFound(String),
+    /// The service's refusal: a sentence, and what helps.
+    Refused(StatusCode, String, Option<Value>),
 }
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        let unavailable = |code, error| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "code": code, "error": error })),
-            )
-                .into_response()
+        let coded = |status: StatusCode, code, error: &str| {
+            (status, Json(json!({ "code": code, "error": error }))).into_response()
         };
+        let away = StatusCode::SERVICE_UNAVAILABLE;
         match self {
-            Self::NotConfigured => unavailable("brain_not_configured", "Brain is not configured"),
-            Self::Unavailable | Self::Unreadable(_) => {
-                unavailable("brain_unavailable", "Brain is unavailable")
-            }
+            Self::NotConfigured => coded(away, "brain_not_configured", "Brain is not configured"),
+            Self::NoCards => coded(
+                away,
+                "cards_not_configured",
+                "Workbench has no address for flashcards (services.workbench.brain.cardsUrl)",
+            ),
+            Self::Unavailable => coded(away, "brain_unavailable", "Brain is unavailable"),
             Self::BadRequest(message) => {
                 ApiError::new(StatusCode::BAD_REQUEST, message).into_response()
             }
-            Self::RecordNotFound => {
+            Self::NotFound(_) => {
                 ApiError::new(StatusCode::NOT_FOUND, "Brain record not found").into_response()
             }
-            Self::NoteConflict => (
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "code": "brain_note_conflict",
-                    "error": "Brain note changed since it was opened",
-                })),
-            )
-                .into_response(),
-            Self::FixedRefusal(status, message) => ApiError::new(status, message).into_response(),
-            Self::Refused(status, error) => {
-                // The browser reads 401 as its own sign-in having ended, not as a refusal of the server's token.
+            Self::Refused(status, error, more) => {
+                // The browser reads 401 as its own sign-in having ended, not as a refusal of the server's key.
                 let status = if status == StatusCode::UNAUTHORIZED {
                     StatusCode::FORBIDDEN
                 } else {
                     status
                 };
-                (status, Json(json!({ "error": error }))).into_response()
+                (status, Json(json!({ "error": error, "more": more }))).into_response()
             }
         }
     }
 }
 
+/// What the pages hear of changes.
+#[derive(Clone, Serialize)]
+struct Changed {
+    ids: Vec<String>,
+    tags: Vec<String>,
+}
+
 pub struct Brain {
     client: Option<reqwest::Client>,
     base: reqwest::Url,
+    cards: Option<reqwest::Url>,
     token_file: PathBuf,
     acknowledge_token_file: Option<PathBuf>,
-    /// Why the list of pages and builds could not be read, since it last could.
-    artifacts_faults: Mutex<BTreeSet<String>>,
-    signal: watch::Sender<Signal>,
+    up: watch::Sender<bool>,
+    changed: broadcast::Sender<Changed>,
 }
 
-#[derive(Clone, Copy)]
-enum Signal {
-    Unavailable,
-    Ready,
-    Changed,
+/// A row of the service, with what this server itself reads of it.
+#[derive(Deserialize)]
+struct Row {
+    id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    gone: bool,
+    made_at: Option<String>,
+    base: Option<i64>,
+    #[serde(default)]
+    body: Value,
 }
 
-impl Signal {
-    fn event(self, initial: bool) -> Event {
-        let data = match self {
-            Self::Unavailable => "unavailable",
-            Self::Ready => "ready",
-            Self::Changed if initial => "ready",
-            Self::Changed => "changed",
-        };
-        Event::default().event("tasks").data(data)
+#[derive(Deserialize)]
+struct Found {
+    found: Vec<Row>,
+}
+
+#[derive(Deserialize)]
+struct Page {
+    upto: i64,
+    changes: Vec<Row>,
+}
+
+/// How a task stands.
+pub(crate) struct Task {
+    pub id: String,
+    pub is: TaskIs,
+}
+
+type Query<'a> = &'a [(&'a str, &'a str)];
+
+fn address(base: &reqwest::Url, path: &[&str], query: Query) -> reqwest::Url {
+    let mut url = base.clone();
+    url.path_segments_mut()
+        .expect("Brain base URL is HTTP(S)")
+        .pop_if_empty()
+        .push("v1")
+        .extend(path);
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query);
     }
+    url
 }
 
 impl Brain {
@@ -413,7 +174,10 @@ impl Brain {
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .no_proxy();
-        let builder = if config.url.scheme() == "http" {
+        let mut addresses = [Some(&config.url), config.cards_url.as_ref()]
+            .into_iter()
+            .flatten();
+        let builder = if addresses.all(|url| url.scheme() == "http") {
             // Nothing can redirect this client to HTTPS; don't depend on system roots.
             builder.tls_certs_only([])
         } else {
@@ -422,36 +186,16 @@ impl Brain {
         Self {
             client: builder.build().ok(),
             base: config.url.clone(),
+            cards: config.cards_url.clone(),
             token_file: config.token_file.clone(),
             acknowledge_token_file: config.acknowledge_token_file.clone(),
-            artifacts_faults: Mutex::default(),
-            signal: watch::channel(Signal::Unavailable).0,
+            up: watch::channel(false).0,
+            changed: broadcast::channel(BEHIND).0,
         }
     }
 
-    fn url(&self, path: &str) -> reqwest::Url {
-        let mut url = self.base.clone();
-        url.path_segments_mut()
-            .expect("Brain base URL is HTTP(S)")
-            .pop_if_empty()
-            .extend(path.split('/'));
-        url
-    }
-
-    fn filtered_url<const N: usize>(
-        &self,
-        path: &str,
-        fields: [(&str, Option<&str>); N],
-    ) -> reqwest::Url {
-        let mut url = self.url(path);
-        let mut pairs = fields
-            .into_iter()
-            .filter_map(|(key, value)| Some((key, value?)))
-            .peekable();
-        if pairs.peek().is_some() {
-            url.query_pairs_mut().extend_pairs(pairs);
-        }
-        url
+    fn url(&self, path: &[&str], query: Query) -> reqwest::Url {
+        address(&self.base, path, query)
     }
 
     fn request(&self, method: Method, url: reqwest::Url) -> Result<reqwest::RequestBuilder, Error> {
@@ -461,24 +205,69 @@ impl Brain {
             .header(header::ACCEPT, "application/json"))
     }
 
+    async fn get<T: DeserializeOwned>(&self, path: &[&str], query: Query<'_>) -> Result<T, Error> {
+        let request = self.request(Method::GET, self.url(path, query))?;
+        self.send(&self.token_file, request).await
+    }
+
+    async fn show(&self, reference: &str) -> Result<Row, Error> {
+        if reference.is_empty() {
+            return Err(Error::NotFound(String::new()));
+        }
+        self.get(&["show", reference], &[("cut", "1")]).await
+    }
+
     /// The title of a record, `None` when there is no such record to see.
     pub(crate) async fn title(&self, reference: &str) -> Result<Option<String>, Error> {
-        match records::title(self, reference).await {
-            Err(Error::RecordNotFound) => Ok(None),
-            title => title,
+        match self.show(reference).await {
+            Ok(row) => Ok(Some(row.title)),
+            Err(Error::NotFound(_)) => Ok(None),
+            Err(e) => Err(e),
         }
     }
 
-    /// The task that `name` stands for, `None` when there is no such task to see.
-    pub(crate) async fn task(&self, name: &str) -> Result<Option<records::Task>, Error> {
-        match records::task(self, name).await {
-            Err(Error::RecordNotFound) => Ok(None),
-            task => task.map(Some),
+    /// The task with the id `name`, which may be a short one or the time it was made at;
+    /// `None` when there is no such task to see.
+    pub(crate) async fn task(&self, name: &str) -> Result<Option<Task>, Error> {
+        if !(name.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Ok(None);
         }
+        let made = name.len() == 15 && name.as_bytes()[8] == b'-';
+        let name = if made {
+            format!("task:{name}")
+        } else {
+            name.to_owned()
+        };
+        let row = match self.show(&name).await {
+            Ok(row) if row.tags.iter().any(|t| t == "issue") => row,
+            Ok(_) | Err(Error::NotFound(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let is = if row.gone || row.body["state"] == "cancelled" {
+            TaskIs::Dropped
+        } else if row.body["resolved"].is_null() {
+            TaskIs::Open
+        } else {
+            TaskIs::Done
+        };
+        Ok(Some(Task { id: row.id, is }))
     }
 
-    async fn token(&self) -> Result<String, Error> {
-        Self::read_token(&self.token_file).await
+    /// The key that says for the owner what they have read or answered.
+    fn acknowledger(&self) -> Result<&Path, Error> {
+        self.acknowledge_token_file.as_deref().ok_or_else(|| {
+            conflict(
+                "brain.acknowledgeTokenFile is not set in web.json, so Workbench cannot tell Brain what you have read or answered",
+            )
+        })
+    }
+
+    /// Sets fields of the owner's on top of what the owner was shown.
+    async fn set(&self, reference: &str, base: i64, set: Value) -> Result<Value, Error> {
+        let key = self.acknowledger()?;
+        let request = self.request(Method::POST, self.url(&["save"], &[]))?;
+        let save = json!({"ref": reference, "base": base, "set": set});
+        self.send(key, request.json(&save)).await
     }
 
     async fn read_token(token_file: &Path) -> Result<String, Error> {
@@ -501,125 +290,89 @@ impl Brain {
         {
             return Err(Error::Unavailable);
         }
-        Ok(token)
+        Ok(trimmed.to_owned())
     }
 
     async fn send<T: DeserializeOwned>(
         &self,
-        request: reqwest::RequestBuilder,
-    ) -> Result<(StatusCode, T), Error> {
-        self.send_as(&self.token_file, request).await
-    }
-
-    async fn send_as<T: DeserializeOwned>(
-        &self,
         token_file: &Path,
         request: reqwest::RequestBuilder,
-    ) -> Result<(StatusCode, T), Error> {
+    ) -> Result<T, Error> {
+        #[derive(Deserialize)]
+        struct Refusal {
+            error: String,
+            more: Option<Value>,
+        }
         let token = Self::read_token(token_file).await?;
-        let token = token.trim();
         // reqwest marks this header sensitive. Neither its errors nor headers escape.
         let response = request
-            .bearer_auth(token)
+            .bearer_auth(&token)
             .send()
             .await
             .map_err(|_| Error::Unavailable)?;
         let status = response.status();
-        let max = if status.is_success() {
-            RESPONSE_MAX
-        } else if status.is_client_error() || status.is_server_error() {
-            ERROR_MAX
-        } else {
+        if !status.is_success() && !status.is_client_error() {
             // In particular do not forward or follow redirects.
-            return Err(Error::Unreadable(status));
-        };
-        let bytes = response_bytes(response, max).await?;
-        if status.is_success() {
-            let value = serde_json::from_slice(&bytes).map_err(|_| Error::Unreadable(status))?;
-            return Ok((status, value));
-        }
-        #[derive(Deserialize)]
-        struct Refusal {
-            error: String,
-        }
-        let Refusal { error } =
-            serde_json::from_slice(&bytes).map_err(|_| Error::Unreadable(status))?;
-        let error = if error.contains(token) {
-            let marker = if "[redacted]".contains(token) {
-                "…"
-            } else {
-                "[redacted]"
-            };
-            error.replace(token, marker)
-        } else {
-            error
-        };
-        Err(Error::Refused(status, error))
-    }
-
-    async fn reply<T: DeserializeOwned>(&self, request: reqwest::RequestBuilder) -> Reply<T> {
-        let (status, value) = self.send(request).await?;
-        Ok((status, Json(value)))
-    }
-
-    async fn poll(&self, cursor: Option<&str>) -> Result<FeedPage, Error> {
-        let mut url = self.url(CHANGES);
-        let page = match cursor {
-            None => {
-                // Brain documents that after=now can return just the cursor.
-                url.query_pairs_mut().append_pair("after", "now");
-                let (_, start): (_, FeedStart) = self.send(self.request(Method::GET, url)?).await?;
-                FeedPage {
-                    cursor: start.cursor,
-                    changes: Vec::new(),
-                }
-            }
-            Some(cursor) => {
-                url.query_pairs_mut().extend_pairs([
-                    ("after", cursor),
-                    ("kind", "task"),
-                    ("wait", "50"),
-                ]);
-                let (_, page) = self
-                    .send(self.request(Method::GET, url)?.timeout(POLL_TIMEOUT))
-                    .await?;
-                page
-            }
-        };
-        if page.cursor.is_empty() {
             return Err(Error::Unavailable);
         }
-        Ok(page)
+        let bytes = response_bytes(response).await?;
+        if status.is_success() {
+            return serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable);
+        }
+        let said: Refusal = match serde_json::from_slice(&bytes) {
+            Ok(said) => said,
+            Err(_) if status == StatusCode::NOT_FOUND => {
+                return Err(Error::NotFound(String::new()));
+            }
+            Err(_) => return Err(Error::Unavailable),
+        };
+        if json!([said.error, said.more]).to_string().contains(&token) {
+            return Err(Error::Refused(status, "Brain refused this".into(), None));
+        }
+        if status == StatusCode::NOT_FOUND {
+            return Err(Error::NotFound(said.error));
+        }
+        Err(Error::Refused(status, said.error, said.more))
+    }
+
+    async fn poll(&self, since: Option<i64>) -> Result<Page, Error> {
+        let from = since.map(|n| n.to_string());
+        let query: Query = match &from {
+            None => &[("since", "now")],
+            Some(from) => &[("since", from), ("wait", WAIT)],
+        };
+        let request = self.request(Method::GET, self.url(&["changes"], query))?;
+        self.send(&self.token_file, request.timeout(POLL_TIMEOUT))
+            .await
     }
 
     async fn follow(&self) {
-        let mut cursor = None;
-        let mut ready = false;
+        let mut since = None;
         let mut backoff = RETRY_INITIAL;
         loop {
-            let started = Instant::now();
-            match self.poll(cursor.as_deref()).await {
+            match self.poll(since).await {
                 Ok(page) => {
-                    let did_poll = cursor.is_some();
-                    cursor = Some(page.cursor);
                     backoff = RETRY_INITIAL;
-                    if !ready {
-                        ready = true;
-                        self.signal.send_replace(Signal::Ready);
-                    } else if !page.changes.is_empty() {
-                        self.signal.send_replace(Signal::Changed);
+                    since = Some(page.upto);
+                    let mut changed = Changed {
+                        ids: Vec::new(),
+                        tags: Vec::new(),
+                    };
+                    for row in page.changes {
+                        changed.ids.push(row.id);
+                        changed.tags.extend(row.tags);
                     }
-                    if did_poll && page.changes.is_empty() {
-                        // An empty reply from a real long poll is already past this
-                        // floor. An immediate empty reply must not spin the daemon.
-                        sleep_until(started + EMPTY_POLL_INTERVAL).await;
+                    changed.tags.sort_unstable();
+                    changed.tags.dedup();
+                    let back = self.up.send_if_modified(|up| !std::mem::replace(up, true));
+                    if changed.ids.is_empty() {
+                        sleep(EMPTY_POLL_INTERVAL).await;
+                    } else if !back {
+                        let _ = self.changed.send(changed);
                     }
                 }
                 Err(_) => {
-                    if ready {
-                        ready = false;
-                        self.signal.send_replace(Signal::Unavailable);
-                    }
+                    self.up.send_if_modified(std::mem::take);
                     sleep(backoff).await;
                     backoff = (backoff * 2).min(RETRY_MAX);
                 }
@@ -628,30 +381,19 @@ impl Brain {
     }
 }
 
-async fn response_bytes(mut response: reqwest::Response, max: usize) -> Result<Vec<u8>, Error> {
-    if response.content_length().is_some_and(|n| n > max as u64) {
-        return Err(Error::Unavailable);
-    }
+fn conflict(message: impl Into<String>) -> Error {
+    Error::Refused(StatusCode::CONFLICT, message.into(), None)
+}
+
+async fn response_bytes(mut response: reqwest::Response) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| Error::Unavailable)? {
-        if chunk.len() > max - bytes.len() {
+        if chunk.len() > RESPONSE_MAX - bytes.len() {
             return Err(Error::Unavailable);
         }
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
-}
-
-#[derive(Deserialize)]
-struct FeedStart {
-    cursor: String,
-}
-
-#[derive(Deserialize)]
-struct FeedPage {
-    cursor: String,
-    // Only whether this page contains an entry matters; decode no node data.
-    changes: Vec<IgnoredAny>,
 }
 
 pub async fn follow(app: AppState) {
@@ -663,107 +405,151 @@ pub async fn follow(app: AppState) {
     }
 }
 
-type Reply<T> = Result<(StatusCode, Json<T>), Error>;
-
 fn configured(app: &AppState) -> Result<&Brain, Error> {
     app.brain.as_ref().ok_or(Error::NotConfigured)
 }
 
-async fn list(
-    State(app): State<AppState>,
-    ApiQuery(query): ApiQuery<ListQuery>,
-) -> Reply<TaskList> {
-    let brain = configured(&app)?;
-    let url = brain.filtered_url(
-        TASKS,
-        [
-            ("state", query.state.as_deref()),
-            ("tag", query.tag.as_deref()),
-            ("q", query.q.as_deref()),
-            ("limit", query.limit.as_deref()),
-            ("offset", query.offset.as_deref()),
-        ],
-    );
-    brain.reply(brain.request(Method::GET, url)?).await
+/// Named fields only: serde would read a struct from a list too.
+fn fields<T: DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
+    let object = body.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{');
+    let read = object.then(|| serde_json::from_slice(body).ok());
+    read.flatten().ok_or(Error::BadRequest("bad body"))
 }
 
-async fn create(
+async fn find(
     State(app): State<AppState>,
-    ApiQuery(_): ApiQuery<NoQuery>,
-    Body(body): Body,
-) -> Reply<Task> {
-    let brain = configured(&app)?;
-    let input: Create = write_body(&body, "bad task body")?;
-    brain
-        .reply(brain.request(Method::POST, brain.url(TASKS))?.json(&input))
-        .await
+    RawQuery(query): RawQuery,
+) -> Result<Json<Value>, Error> {
+    pass(&app, &["find"], query).await
 }
 
-async fn update(
+async fn show(
     State(app): State<AppState>,
-    Param(id): Param<String>,
-    ApiQuery(_): ApiQuery<NoQuery>,
-    Body(body): Body,
-) -> Reply<Task> {
-    let brain = configured(&app)?;
-    let id = Uuid::parse_str(&id).map_err(|_| Error::BadRequest("bad task id"))?;
-    let input: Update = write_body(&body, "bad task body")?;
-    let mut url = brain.url(TASKS);
-    url.path_segments_mut()
-        .expect("Brain base URL is HTTP(S)")
-        .push(id.hyphenated().encode_lower(&mut Uuid::encode_buffer()));
-    brain
-        .reply(brain.request(Method::PATCH, url)?.json(&input))
-        .await
+    Param(reference): Param<String>,
+    RawQuery(query): RawQuery,
+) -> Result<Json<Value>, Error> {
+    pass(&app, &["show", &reference], query).await
 }
 
-async fn agenda(
-    State(app): State<AppState>,
-    ApiQuery(query): ApiQuery<AgendaQuery>,
-) -> Reply<Agenda> {
-    let brain = configured(&app)?;
-    let url = brain.filtered_url(
-        AGENDA,
-        [
-            ("from", query.from.as_deref()),
-            ("days", query.days.as_deref()),
-            ("tag", query.tag.as_deref()),
-        ],
-    );
-    brain.reply(brain.request(Method::GET, url)?).await
+async fn pass(app: &AppState, path: &[&str], query: Option<String>) -> Result<Json<Value>, Error> {
+    let brain = configured(app)?;
+    let mut url = brain.url(path, &[]);
+    url.set_query(query.as_deref());
+    let request = brain.request(Method::GET, url)?;
+    brain.send(&brain.token_file, request).await.map(Json)
 }
 
-async fn due(State(app): State<AppState>, ApiQuery(query): ApiQuery<DueQuery>) -> Reply<Due> {
+async fn save(State(app): State<AppState>, Body(body): Body) -> Result<Json<Value>, Error> {
     let brain = configured(&app)?;
-    let url = brain.filtered_url(
-        DUE,
-        [
-            ("limit", query.limit.as_deref()),
-            ("tz", query.tz.as_deref()),
-        ],
-    );
-    brain.reply(brain.request(Method::GET, url)?).await
+    let save: serde_json::Map<String, Value> = fields(&body)?;
+    let request = brain.request(Method::POST, brain.url(&["save"], &[]))?;
+    (brain.send(&brain.token_file, request.json(&save)).await).map(Json)
 }
 
-async fn changes(
-    State(app): State<AppState>,
-    ApiQuery(_): ApiQuery<NoQuery>,
-) -> Result<impl IntoResponse, Error> {
-    let updates = configured(&app)?.signal.subscribe();
+/// Up to when the owner has seen what changed, and the names of the keys here: what one of them
+/// changed last, the owner did in this page.
+async fn mark(State(app): State<AppState>) -> Result<Json<Value>, Error> {
+    #[derive(Deserialize)]
+    struct Who {
+        key: Named,
+    }
+    #[derive(Deserialize)]
+    struct Named {
+        name: String,
+    }
+    let brain = configured(&app)?;
+    let mut by = Vec::new();
+    for key in [brain.acknowledger()?, &brain.token_file] {
+        let request = brain.request(Method::GET, brain.url(&["whoami"], &[]))?;
+        by.push(brain.send::<Who>(key, request).await?.key.name);
+    }
+    let mark = match brain.show(MARK).await {
+        Ok(row) => Some(row),
+        Err(Error::NotFound(_)) => None,
+        Err(e) => return Err(e),
+    };
+    let (id, base) = mark.as_ref().map(|m| (&m.id, m.base)).unzip();
+    let until = mark.as_ref().map(|m| &m.body["seen"]);
+    Ok(Json(
+        json!({"by": by, "id": id, "until": until, "base": base}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Seen {
+    r#ref: String,
+    base: i64,
+    /// Up to then, when it is the mark that moves on.
+    until: Option<String>,
+    /// What became of the question that it asked.
+    answered: Option<Answered>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answered {
+    question: String,
+    answer: Answer,
+}
+
+#[derive(Deserialize, Serialize)]
+enum Answer {
+    #[serde(rename = "answered")]
+    Answered,
+    #[serde(rename = "not needed")]
+    NotNeeded,
+}
+
+fn now() -> String {
+    rfc3339(now_ms())
+}
+
+/// The owner has seen a record as it stood at `base`, or dealt with its question.
+async fn seen(State(app): State<AppState>, Body(body): Body) -> Result<Json<Value>, Error> {
+    let brain = configured(&app)?;
+    let Seen {
+        r#ref,
+        base,
+        until,
+        answered,
+    } = fields(&body)?;
+    let mut set = json!({"seen": until.unwrap_or_else(now)});
+    if let Some(Answered { question, answer }) = answered {
+        set["answered"] = json!({"at": now(), "question": question, "answer": answer});
+    }
+    brain.set(&r#ref, base, set).await.map(Json)
+}
+
+/// `up` when the service answers (and when a page is to read all anew), `down`, and what changed.
+async fn changes(State(app): State<AppState>) -> Result<impl IntoResponse, Error> {
+    let brain = configured(&app)?;
+    let mut up = brain.up.subscribe();
+    up.mark_changed();
+    let changed = brain.changed.subscribe();
     let events = stream::unfold(
-        (app, updates, true),
-        |(app, mut updates, initial)| async move {
+        (app, up, changed),
+        |(app, mut up, mut changed)| async move {
+            let stand = |up: bool| {
+                Event::default()
+                    .event("brain")
+                    .data(if up { "up" } else { "down" })
+            };
             let event = tokio::select! {
                 biased;
                 _ = app.stopped() => return None,
-                event = async {
-                    if !initial {
-                        updates.changed().await.ok()?;
-                    }
-                    Some(updates.borrow_and_update().event(initial))
-                } => event?,
+                turned = up.changed() => {
+                    turned.ok()?;
+                    stand(*up.borrow_and_update())
+                }
+                change = changed.recv() => match change {
+                    Err(broadcast::error::RecvError::Closed) => return None,
+                    Ok(change) if *up.borrow() => Event::default().event("changed").json_data(change).ok()?,
+                    // It missed some, or these came before the service went: at `up` it reads all anew.
+                    _ => stand(*up.borrow()),
+                }
             };
-            Some((Ok::<_, Infallible>(event), (app, updates, false)))
+            Some((Ok::<_, Infallible>(event), (app, up, changed)))
         },
     );
     Ok(Sse::new(events).keep_alive(KeepAlive::default()))

@@ -94,6 +94,9 @@ class Refusals(unittest.TestCase):
                 'must name a host ': [('--agent-hub-url', 'https://:443'), ('--agent-hub-token-file', good)],
                 'sends the token in clear': [('--brain-url', 'http://192.0.2.1/'), ('--brain-token-file', good)],
                 'needs --brain-url': [('--brain-allow-http',)],
+                'needs --brain-url ': [('--brain-cards-url', url)],
+                '--brain-cards-url uses plain HTTP': [('--brain-url', url), ('--brain-token-file', good),
+                                                      ('--brain-cards-url', 'http://192.0.2.1/')],
                 'without credentials, query, or fragment': [('--brain-url', 'https://u:p@brain.invalid/'),
                                                             ('--brain-token-file', good)],
                 'without credentials, query, or fragment ': [('--brain-url', 'https://brain.invalid/?a=b'),
@@ -121,9 +124,10 @@ class Configs(unittest.TestCase):
         def runtime_file(self, name, text):
             self.files[name] = json.loads(text)
 
-    def generate(self, root, brain=(None, None), hub=(None, None), steer=False, allow_http=False):
+    def generate(self, root, brain=(None, None), hub=(None, None), steer=False, allow_http=False, cards=None):
         args = argparse.Namespace(host='h', agents=None, brain_url=brain[0],
                                   brain_token_file=brain[1] and str(brain[1]), brain_allow_http=allow_http,
+                                  brain_cards_url=cards,
                                   agent_hub_url=hub[0], agent_hub_token_file=hub[1] and str(hub[1]),
                                   agent_hub_steer=steer)
         warnings = io.StringIO()
@@ -165,8 +169,9 @@ class Configs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             brain = secret(root / 'brain', BRAIN_TOKEN)
-            files = self.generate(root, ('http://localhost:8000/', brain))
-            self.assertEqual(files['wb-web.json']['brain']['url'], 'http://localhost:8000/')
+            files = self.generate(root, ('http://localhost:8000/', brain), cards='http://localhost:8001/')
+            self.assertEqual(files['wb-web.json']['brain'], {'url': 'http://localhost:8000/',
+                                                             'cardsUrl': 'http://localhost:8001/', 'tokenFile': str(brain)})
             self.assertEqual(self.warnings, '')
 
 

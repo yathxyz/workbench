@@ -112,7 +112,7 @@ await section('An undo takes back the one event before it, in the order Brain re
     await pending(p).getByText(/^2 reviews waiting to send/).waitFor();
     brain.writesDown = false;
     const tries = brain.posts.length;
-    brain.refuse.push({ status: 404, body: { error: 'brain: review 1: no such card', condition: 'brain-refused', status: 404, review: 1 } });
+    brain.refuse.push({ status: 404, body: { error: 'review 1: there is no such card' } });
     await online(p);
     await pending(p).waitFor({ state: 'hidden' });
     await sleep(300);

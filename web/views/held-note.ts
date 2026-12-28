@@ -3,11 +3,11 @@ import { frBoot, FR_FONT, frRetireDraftBuffer } from '../pages/edwin';
 import { nativeConfirm } from '../shell/confirm';
 import { keymap } from '../shell/host-keys';
 import { runCommand } from '../shell/view-commands';
-import { BrainHttpError, isHeldNote, type HeldNote } from './brain';
+import { BrainHttpError, editable, word, type BrainRecord } from './brain';
 import type { ViewContext } from './registry';
 
 type Draft = {
-  base: HeldNote; latest: HeldNote; text: string; point: number; needsRefresh: boolean; busy: boolean;
+  base: BrainRecord; latest: BrainRecord; text: string; point: number; needsRefresh: boolean; busy: boolean;
 };
 /* A draft with its text: in a buffer on the screen, or put aside. */
 type Holder = { draft: Draft; buffer?: EdwinBuffer; frame?: EdwinFrame };
@@ -47,7 +47,7 @@ function installHeldKeys(Ed: EdwinApi, L: EdwinLisp) {
   installed = Ed;
 }
 
-export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSaved: (note: HeldNote) => void, onDrafts: () => void) {
+export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSaved: (note: BrainRecord) => void, onDrafts: () => void) {
   const root = el('section', 'held-note-editor');
   root.setAttribute('aria-label', 'Held note editor');
   const workspace = el('div', 'held-note-frame'), frameHost = el('div');
@@ -77,9 +77,9 @@ export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSave
   const parked = new Map<string, Draft>();
   let active: Edit | undefined;
   const text = ({ draft, buffer }: Holder) => buffer?.text ?? draft.text;
-  const changed = (edit: Holder) => text(edit) !== edit.draft.base.body;
+  const changed = (edit: Holder) => text(edit) !== word(edit.draft.base.body.text);
   // While a save is under way, a newer revision may be that save.
-  const conflicted = ({ draft }: Holder) => !draft.busy && draft.latest.revision > draft.base.revision;
+  const conflicted = ({ draft }: Holder) => !draft.busy && draft.latest.base > draft.base.base;
   const canSave = () => {
     const edit = active;
     return !!edit?.frame && edit.frame.buffer === edit.buffer && !edit.draft.busy && !edit.draft.needsRefresh &&
@@ -96,7 +96,7 @@ export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSave
     discard.disabled = !canDiscard();
     useServer.disabled = keepDraft.disabled = !canResolve();
     conflict.hidden = !clash;
-    const theirs = clash ? edit.draft.latest.body : '';
+    const theirs = clash ? word(edit.draft.latest.body.text) : '';
     if (serverBody.textContent !== theirs) serverBody.textContent = theirs;
     fallback.hidden = !!edit.frame;
     if (!edit.frame) fallback.textContent = edit.draft.text;
@@ -119,15 +119,15 @@ export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSave
     edit.draft.text = body;
   }
 
-  function observe(edit: Holder, note: HeldNote) {
+  function observe(edit: Holder, note: BrainRecord) {
     const draft = edit.draft;
-    if (note.revision < draft.latest.revision) return;
+    if (note.base < draft.latest.base) return;
     draft.latest = note;
-    if (note.revision <= draft.base.revision) return;
+    if (note.base <= draft.base.base) return;
     draft.needsRefresh = false;
-    if (draft.busy || changed(edit) && text(edit) !== note.body) return;
+    if (draft.busy || changed(edit) && text(edit) !== word(note.body.text)) return;
     draft.base = note;
-    replaceBody(edit, note.body);
+    replaceBody(edit, word(note.body.text));
   }
 
   function resolve(action: 'discard' | 'use-server' | 'keep') {
@@ -145,9 +145,9 @@ export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSave
       message: action === 'use-server' ? 'Replace the draft with the latest server body.' : 'Restore the last saved held note body.',
       confirm: 'Discard draft',
     }, () => {
-      if (active !== edit || edit.draft.latest.revision !== latest.revision || edit.buffer?.ver !== version || !applicable()) return;
+      if (active !== edit || edit.draft.latest.base !== latest.base || edit.buffer?.ver !== version || !applicable()) return;
       edit.draft.base = latest;
-      replaceBody(edit, latest.body);
+      replaceBody(edit, word(latest.body.text));
       edit.message = '';
       render(edit);
     });
@@ -156,28 +156,31 @@ export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSave
   async function save(): Promise<void> {
     const edit = active;
     if (!edit || !canSave()) return;
-    const { draft } = edit, { id, revision } = draft.base, body = text(edit);
+    const { draft } = edit, { id, base } = draft.base, body = text(edit);
     draft.busy = true;
     edit.message = '';
     render(edit);
     // By the time the answer comes, the draft may be put aside, or shown again in another frame.
     const shown = () => (active?.draft === draft ? active : undefined), holder = (): Holder => shown() ?? { draft };
-    let saved: HeldNote | undefined, message = '';
+    let saved: BrainRecord | undefined, message = '';
     try {
-      saved = await ctx.brain.saveHeldNote(id, body, revision);
-      draft.base = saved;
-      if (saved.revision >= draft.latest.revision) draft.latest = saved;
+      const { change } = await ctx.brain.save({ ref: id, base, set: { text: body } });
+      const mine = { ...draft.base, base: change, body: { ...draft.base.body, text: body } };
+      saved = await ctx.brain.show(id).catch(() => mine);
+      // Somebody may have saved after this: what is typed here goes on top of the own text only.
+      draft.base = saved.base === change ? saved : mine;
+      if (saved.base >= draft.latest.base) draft.latest = saved;
       // Typing after Save preserves the later draft, even when the submitted revision succeeds.
-      if (text(holder()) === body) replaceBody(holder(), saved.body);
+      if (text(holder()) === body) replaceBody(holder(), body);
       message = changed(holder()) ? '' : 'Held note saved.';
     } catch (error) {
-      if (!(error instanceof BrainHttpError) || error.code !== 'brain_note_conflict') {
-        message = `${error instanceof BrainHttpError && error.status === 400 ? error.message : 'Held note could not be saved.'} Your draft was kept.`;
+      if (!(error instanceof BrainHttpError) || error.status !== 409) {
+        message = `Held note could not be saved${error instanceof BrainHttpError && error.status < 500 ? ': ' + error.message : ''}. Your draft was kept.`;
       } else {
-        draft.needsRefresh = draft.latest.revision <= revision;
+        draft.needsRefresh = draft.latest.base <= base;
         try {
-          const note = await ctx.brain.record(id);
-          if (note.id === id && isHeldNote(note)) observe(holder(), note);
+          const note = await ctx.brain.show(id);
+          if (editable(note)) observe(holder(), note);
         } catch { /* Without a confirmed current revision, no rebase or retry. */ }
       }
     }
@@ -187,7 +190,7 @@ export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSave
     if (!now) { if (parked.get(id) === draft && !changed({ draft })) { parked.delete(id); onDrafts(); } return; }
     now.message = message;
     render(now);
-    if (saved && saved.revision === draft.latest.revision) onSaved(saved);
+    if (saved && saved.base === draft.latest.base) onSaved(saved);
   }
 
   function releaseFrame(edit: Edit) {
@@ -256,14 +259,14 @@ export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSave
     render(edit);
   }
 
-  function show(note: HeldNote) {
+  function show(note: BrainRecord) {
     if (active?.draft.base.id === note.id) {
       observe(active, note);
       render(active);
       return;
     }
     hide();
-    const draft = parked.get(note.id) ?? { base: note, latest: note, text: note.body, point: 0, needsRefresh: false, busy: false };
+    const draft = parked.get(note.id) ?? { base: note, latest: note, text: word(note.body.text), point: 0, needsRefresh: false, busy: false };
     parked.delete(note.id);
     const edit = active = { draft, life: new AbortController(), message: 'Loading Edwin…' };
     observe(edit, note);

@@ -7,10 +7,11 @@ await section('N87 finished agents wait for their owner to read them', () => wit
   const id = '0194a000-0000-7000-8000-000000008295', other = '0194a000-0000-7000-8000-000000008296';
   const record = (result: string, needs: string, open = 'Nothing') => `# harbour\n\n## Result\n${result}\n\n## What needs the owner\n${needs}\n\n## What the owner asked\nNothing\n\n## What we decided\nNothing\n\n## What we did not prove\nNothing\n\n## What is open\n${open}\n\n## Where it is\n<img src=x onerror="window.__xss=1"> on main\n\n## What we learned\nNothing\n`;
   const summary = '- Goal: a harbour map that opens on a phone.\n- Done: the map loads in half the time. Both pages use it. It is live. A fourth sentence.\n- Done: <b>every</b> pier has its name.\n- Proof: ten trials on two phones.\n- Not done: the winter depths.\n- Your step: try the map on your phone.';
-  brain.closings.push(
-    { id, title: 'harbour: finished', body: record(summary, 'Try the map on your phone.'), identifiers: [{ scheme: 'closing', value: 'fin-harbour:1' }], at: new Date(Date.now() - 60000).toISOString() },
-    { id: other, title: 'choir: finished', body: record('The list is sorted. Nobody is twice in it. It prints. A line too many.', 'Choose a colour.'), identifiers: [], at: new Date(Date.now() - 120000).toISOString() },
-  );
+  const finished = (id: string, title: string, text: string, minutes: number, names: string[] = []) =>
+    brain.add({ title, text, tags: ['closing-record'], ...(names.length && { names }) }, { id, at: new Date(Date.now() - minutes * 60000).toISOString() });
+  const harbour = finished(id, 'harbour: finished', record(summary, 'Try the map on your phone.'), 1, ['closing:fin-harbour:1']);
+  finished(other, 'choir: finished', record('The list is sorted. Nobody is twice in it. It prints. A line too many.', 'Choose a colour.'), 2);
+  const unread = () => [...brain.docs.values()].filter(d => d.body.tags?.includes('closing-record') && !d.body.seen).length;
   const page = await dpage(true, { isolated: true });
   const post = async (path: string, body: object) => {
     const sent = await fetch(H.api + path, {
@@ -35,13 +36,12 @@ await section('N87 finished agents wait for their owner to read them', () => wit
     check('N87: markup in an item is text', points[2]!.says[1] === '<b>every</b> pier has its name.', JSON.stringify(points[2]));
     check('N87: the owner’s step stands out, and is not said twice', points.filter(p => Number(p.strong) > 500).length === 1 && points.filter(p => p.you).map(p => p.says[1]).join() === 'try the map on your phone.' && !/Needs you|Open:/.test(first[0]!.text), JSON.stringify(first));
     check('N87: an older record says three sentences, what is open and what needs the owner', /It prints\..*Open: nothing\..*Needs you: Choose a colour\./.test(first[1]!.text) && !/too many/.test(first[1]!.text), JSON.stringify(first));
-    const unsaid = { ...brain.closings[0]!, id: '0194a000-0000-7000-8000-000000008297', body: record('- Goal: a boat list.\n- Done: it prints.\n- Not done: **Nothing.**\n- Your step: None.', 'Approve the list.', 'Restore the old names.') };
-    brain.closings.push(unsaid);
+    const unsaid = finished('0194a000-0000-7000-8000-000000008297', 'boats: finished', record('- Goal: a boat list.\n- Done: it prints.\n- Not done: **Nothing.**\n- Your step: None.', 'Approve the list.', 'Restore the old names.'), 1);
     const again = () => page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
     await again();
     const quiet = (await settled(3)).find(r => r.id === unsaid.id)!.text;
     check('N87: what a summary leaves out as “Nothing” or “None” is shown below it', /Open: Restore the old names\..*Needs you: Approve the list\./.test(quiet) && !await page.$(row(unsaid.id) + ' .fin-points .you'), quiet);
-    brain.closings.pop(); await again(); await settled(2);
+    brain.forget(unsaid.id); await again(); await settled(2);
     await page.setViewportSize({ width: 390, height: 844 });
     const narrow = await listed();
     check('N87: on a phone the same list, whole', narrow.length === 6 && narrow.every(p => p.whole) && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), JSON.stringify(narrow));
@@ -65,10 +65,22 @@ await section('N87 finished agents wait for their owner to read them', () => wit
     await shot(page, 'finished-agents');
     await page.keyboard.press('Enter');
     await until(() => page.$eval('#toast', e => /does not know how to open/.test(e.textContent || '')), 8000);
-    check('N87: one that cannot be opened again stays unread', (await rows()).length === 3 && brain.closings.length === 2);
-    await page.click(row(id) + ' [data-command="wb-finished-seen"]');
+    check('N87: one that cannot be opened again stays unread', (await rows()).length === 3 && unread() === 2);
+    // Written again since the list was read: what the owner has not seen is not acknowledged.
+    const press = () => page.click(row(id) + ' [data-command="wb-finished-seen"]'), reads = (text: string) => until(async () => (await rows()).some(r => r.id === id && r.text.includes(text)), 8000);
+    brain.edit(id, { text: record(summary + '\n- Not done: the summer depths.', 'Nothing') });
+    await press();
+    await until(() => page.$eval('#toast', e => /changed this since/.test(e.textContent || '')), 8000);
+    check('N87: a record that was written again since the list was read stays, and shows what it says now', await reads('the summer depths') && unread() === 2 && await until(() => page.$eval('#mesh-detail .fin-note', e => /the summer depths/.test(e.textContent || '')), 8000));
+    await press();
     await settled(2);
-    check('N87: “Seen” tells Brain, and the row and its open record go', brain.closings.length === 1 && !await page.$('#mesh-detail .fin-note'));
+    const last = brain.saves.at(-1)!;
+    check('N87: “Seen” tells Brain with the key of the owner, and the row and its open record go', last.by === 'seen' && Object.keys(last.save.set).join() === 'seen' && Math.abs(Date.now() - Date.parse(harbour.body.seen)) < 600000 && unread() === 1 && !await page.$('#mesh-detail .fin-note'), JSON.stringify(last));
+    brain.edit(id, { text: record(summary + '\n- Not done: the spring depths.', 'Nothing') });
+    await again();
+    check('N87: one that was read comes back when it is written again', await reads('the spring depths') && (await rows()).length === 3);
+    await press();
+    await settled(2);
     await page.click(row(lost!.id!) + ' [data-command="wb-finished-seen"]');
     await settled(1);
     await page.click(row(other) + ' [data-command="wb-finished-seen"]');

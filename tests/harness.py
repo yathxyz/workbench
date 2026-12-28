@@ -743,7 +743,7 @@ def main():
         if verb == "brain" and rest:
             try:
                 config = None if rest == "off" else json.loads(rest)
-                if rest != "off" and (not isinstance(config, dict) or config.keys() - {"acknowledgeTokenFile"} != {"url", "tokenFile"}
+                if rest != "off" and (not isinstance(config, dict) or config.keys() - {"acknowledgeTokenFile", "cardsUrl"} != {"url", "tokenFile"}
                                       or not all(isinstance(v, str) and v for v in config.values())):
                     raise ValueError('brain expects {"url": "...", "tokenFile": "..."} or off')
                 h.set_brain(config)

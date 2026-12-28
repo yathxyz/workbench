@@ -50,15 +50,6 @@ async fn rpc(web: &Web) -> Ws {
     }
 }
 
-const CARD: &str = "00000000-0000-4000-8000-000000000001";
-const DECK: &str = "00000000-0000-4000-8000-000000000002";
-const REVIEW: &str = "00000000-0000-4000-8000-000000000003";
-
-/// One review as the review view sends it.
-fn one_review() -> Value {
-    json!({"reviews": [{"id": REVIEW, "card": CARD, "grade": 3, "reviewed_at": "2026-12-16T10:00:00Z"}]})
-}
-
 async fn post(web: &Web, path: &str, body: Value) -> (u16, Value) {
     let res = web
         .req("POST", path)
@@ -113,46 +104,6 @@ async fn notes_routes_forward_as_calls_and_answer_with_the_value() {
             "notes-links",
             json!([]),
             json!({"files": {"a.md": {"title": "A", "path": "a.md"}}, "links": [], "backlinks": {}}),
-        ),
-        (
-            "GET",
-            "/api/cards",
-            Value::Null,
-            "brain-cards",
-            json!([]),
-            json!({"cards": [{"id": CARD, "title": "Q", "props": {"front": "Q", "back": "A"}, "tags": [], "decks": []}], "truncated": false}),
-        ),
-        (
-            "GET",
-            "/api/decks",
-            Value::Null,
-            "brain-decks",
-            json!([]),
-            json!({"decks": [{"id": DECK, "kind": "note", "title": "Fixture", "tags": ["deck"], "cards": 1}]}),
-        ),
-        (
-            "GET",
-            "/api/reviews",
-            Value::Null,
-            "brain-reviews",
-            json!([{}]),
-            json!({"reviews": [], "cursor": "0"}),
-        ),
-        (
-            "GET",
-            "/api/reviews?after=17&limit=200",
-            Value::Null,
-            "brain-reviews",
-            json!([{"after": "17", "limit": 200}]),
-            json!({"reviews": [{"cursor": "18", "id": REVIEW, "card": CARD, "grade": 3}], "cursor": "18"}),
-        ),
-        (
-            "POST",
-            "/api/reviews",
-            json!({"reviews": [{"id": REVIEW, "card": CARD, "grade": 3, "reviewed_at": "2026-12-16T10:00:00Z"}]}),
-            "brain-reviews-add",
-            json!([{"reviews": [{"id": REVIEW, "card": CARD, "grade": 3, "reviewed_at": "2026-12-16T10:00:00Z"}]}]),
-            json!({"reviews": [{"cursor": "19", "id": REVIEW, "card": CARD, "grade": 3, "existing": true}]}),
         ),
         (
             "POST",
@@ -270,47 +221,10 @@ async fn edwind_refusals_and_conditions_map_to_http_statuses() {
         ("/api/journal", json!({"day": 3})),
         ("/api/journal", json!([])),
         ("/api/notes/append", json!({"path": "a.md"})),
-        ("/api/reviews", json!({})),
-        ("/api/reviews", json!({"reviews": []})),
-        ("/api/reviews", json!({"reviews": {}})),
-        (
-            "/api/reviews",
-            json!({"reviews": vec![json!({"id": REVIEW}); 501]}),
-        ),
-        // Each review is an object with Brain's required fields.
-        ("/api/reviews", json!({"reviews": [1]})),
-        ("/api/reviews", json!({"reviews": [{"id": REVIEW}]})),
-        (
-            "/api/reviews",
-            json!({"reviews": [{"id": REVIEW, "card": CARD, "grade": "3", "reviewed_at": "2026-12-16T10:00:00Z"}]}),
-        ),
-        (
-            "/api/reviews",
-            json!({"reviews": [{"id": REVIEW, "card": CARD, "grade": 3}]}),
-        ),
-        (
-            "/api/reviews",
-            json!({"reviews": [{"id": 7, "card": CARD, "grade": 3, "reviewed_at": "2026-12-16T10:00:00Z"}]}),
-        ),
     ];
     for (path, body) in bad {
         let (status, got) = post(&web, path, body.clone()).await;
         assert_eq!(status, 400, "{path} {body}: {got}");
-    }
-    for query in [
-        "after=",
-        "after=-1",
-        "after=1x",
-        "limit=0",
-        "limit=201",
-        "limit=x",
-        "card=1",
-    ] {
-        let res = web
-            .req("GET", &format!("/api/reviews?{query}"))
-            .send()
-            .await;
-        assert_eq!(res.status, 400, "{query}");
     }
     let res = web
         .req("POST", "/api/journal")
@@ -321,114 +235,9 @@ async fn edwind_refusals_and_conditions_map_to_http_statuses() {
     assert!(
         edit.requests()
             .iter()
-            .all(|(_, m)| m["cmd"] != "notes-journal"
-                && m["cmd"] != "notes-append"
-                && m["cmd"] != "brain-reviews"
-                && m["cmd"] != "brain-reviews-add"),
+            .all(|(_, m)| m["cmd"] != "notes-journal" && m["cmd"] != "notes-append"),
         "{:?}",
         edit.requests()
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn brain_conditions_keep_their_fields_for_the_review_view() {
-    let hub = FakeHub::start();
-    let edit = FakeEdit::start();
-    let web = web_with_edit(&hub, &edit.path);
-    wait_edit(&web, true).await;
-
-    // (reply, HTTP status, body)
-    let cases = [
-        (
-            json!({"error": {"condition": "brain-refused", "report": "brain: review 2: grade is an integer from -2 to 4",
-                             "status": 400, "review": 2, "restarts": [], "backtrace": []}}),
-            400,
-            json!({"error": "brain: review 2: grade is an integer from -2 to 4", "condition": "brain-refused",
-                   "status": 400, "review": 2}),
-        ),
-        (
-            json!({"error": {"condition": "brain-refused", "report": "brain: forbidden", "status": 403, "restarts": []}}),
-            403,
-            json!({"error": "brain: forbidden", "condition": "brain-refused", "status": 403}),
-        ),
-        (
-            json!({"error": {"condition": "brain-refused", "report": "brain: unauthorized", "status": 401, "restarts": []}}),
-            403,
-            json!({"error": "brain: unauthorized", "condition": "brain-refused", "status": 401}),
-        ),
-        (
-            json!({"error": {"condition": "brain-refused", "report": "brain: review 1: no such card", "status": 422,
-                             "review": 1, "restarts": []}}),
-            422,
-            json!({"error": "brain: review 1: no such card", "condition": "brain-refused", "status": 422, "review": 1}),
-        ),
-        (
-            json!({"error": {"condition": "brain-refused", "report": "brain: slow down", "status": 429, "restarts": []}}),
-            429,
-            json!({"error": "brain: slow down", "condition": "brain-refused", "status": 429}),
-        ),
-        (
-            json!({"error": {"condition": "brain-refused", "report": "brain: review 3: bad grade", "status": 400,
-                             "review": "3", "restarts": []}}),
-            400,
-            json!({"error": "brain: review 3: bad grade", "condition": "brain-refused", "status": 400, "review": 3}),
-        ),
-        (
-            json!({"error": {"condition": "brain-refused", "report": "brain: teapot", "status": 418, "restarts": []}}),
-            502,
-            json!({"error": "brain: teapot", "condition": "brain-refused", "status": 418}),
-        ),
-        (
-            json!({"error": {"condition": "brain-unavailable", "report": "brain answered 502", "status": 502,
-                             "unknownOutcome": true, "restarts": []}}),
-            503,
-            json!({"error": "brain answered 502", "condition": "brain-unavailable", "status": 502,
-                   "unknownOutcome": true}),
-        ),
-        (
-            json!({"error": {"condition": "brain-unavailable",
-                             "report": "This edwind cannot write reviews to brain (brain.reviewsCredential is not set)",
-                             "restarts": []}}),
-            503,
-            json!({"error": "This edwind cannot write reviews to brain (brain.reviewsCredential is not set)",
-                   "condition": "brain-unavailable"}),
-        ),
-        (
-            json!({"error": {"condition": "wrong-type-argument", "report": "brain-reviews-add: {reviews}", "restarts": []}}),
-            400,
-            json!({"error": "brain-reviews-add: {reviews}", "condition": "wrong-type-argument"}),
-        ),
-    ];
-    for (reply, status, body) in cases {
-        edit.answer("brain-reviews-add", reply.clone());
-        let (got_status, got) = post(&web, "/api/reviews", one_review()).await;
-        assert_eq!((got_status, got), (status, body), "{reply}");
-    }
-
-    // The reads answer the same way.
-    let unavailable = json!({"error": {"condition": "brain-unavailable",
-        "report": "This edwind has no brain to read (brain.readCredential is not set)", "restarts": []}});
-    for (cmd, path) in [
-        ("brain-cards", "/api/cards"),
-        ("brain-decks", "/api/decks"),
-        ("brain-reviews", "/api/reviews?after=0"),
-    ] {
-        edit.answer(cmd, unavailable.clone());
-        let res = web.req("GET", path).send().await;
-        assert_eq!(res.status, 503, "{path}");
-        assert_eq!(res.json()["condition"], "brain-unavailable", "{path}");
-        assert_eq!(res.header("cache-control"), Some("no-store"), "{path}");
-    }
-
-    // A protocol refusal (an edwind without the command) keeps the plain shape.
-    edit.answer(
-        "brain-decks",
-        json!({"t": "error", "code": "unknown_command", "msg": "no command brain-decks"}),
-    );
-    let res = web.req("GET", "/api/decks").send().await;
-    assert_eq!(
-        (res.status, res.json()),
-        (502, json!({"error": "no command brain-decks"}))
     );
 }
 
@@ -443,10 +252,6 @@ async fn everything_is_503_until_edwind_listens_and_again_after_it_stops() {
     for (method, path, body) in [
         ("GET", "/api/nodes", Value::Null),
         ("GET", "/api/links", Value::Null),
-        ("GET", "/api/cards", Value::Null),
-        ("GET", "/api/decks", Value::Null),
-        ("GET", "/api/reviews", Value::Null),
-        ("POST", "/api/reviews", one_review()),
         ("POST", "/api/journal", json!({"day": "2026-10-14"})),
         (
             "POST",
@@ -510,16 +315,13 @@ async fn everything_is_503_until_edwind_listens_and_again_after_it_stops() {
         info["models"],
         json!({"default": "tier-default", "quick": "tier-quick"})
     );
-    edit.answer(
-        "brain-cards",
-        json!({"value": {"cards": [], "truncated": false}}),
-    );
-    assert_eq!(web.req("GET", "/api/cards").send().await.status, 200);
+    edit.answer("notes-nodes", json!({"value": {"nodes": []}}));
+    assert_eq!(web.req("GET", "/api/nodes").send().await.status, 200);
 
     // edwind goes away: down at once, no stale cache.
     edit.stop();
     wait_edit(&web, false).await;
-    let res = web.req("GET", "/api/cards").send().await;
+    let res = web.req("GET", "/api/nodes").send().await;
     assert_eq!(
         (res.status, res.json()),
         (503, json!({"error": NOT_RUNNING}))
@@ -535,13 +337,7 @@ async fn without_edit_socket_every_notes_route_is_503() {
     let hub = FakeHub::start();
     let web = Web::start(&hub.path);
     web.wait_hub("up").await;
-    for path in [
-        "/api/nodes",
-        "/api/links",
-        "/api/cards",
-        "/api/decks",
-        "/api/reviews",
-    ] {
+    for path in ["/api/nodes", "/api/links"] {
         let res = web.req("GET", path).send().await;
         assert_eq!(
             (res.status, res.json()),
@@ -552,7 +348,6 @@ async fn without_edit_socket_every_notes_route_is_503() {
     for (path, body) in [
         ("/api/journal", json!({"day": "2026-10-14"})),
         ("/api/notes/append", json!({"path": "a.md", "text": "x"})),
-        ("/api/reviews", one_review()),
     ] {
         let (status, got) = post(&web, path, body).await;
         assert_eq!(

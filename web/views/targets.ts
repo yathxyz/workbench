@@ -27,7 +27,6 @@ export function validOrgId(id: unknown): id is string {
   return validBrainQuery(id) && !!id && !/[\s/\\?#%\u0000-\u001f\u007f-\u009f]/u.test(id);
 }
 
-export type BrainIdScheme = 'org-id' | 'markdown-id';
 export function validMarkdownId(id: unknown): id is string {
   return typeof id === 'string' && id.length <= 200 && /^[\w-]+$/.test(id);
 }

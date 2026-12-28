@@ -1,16 +1,17 @@
 import { boardScope } from '../board/persistence';
 import { el } from '../core/dom';
 import { runCommand, type CommandName } from '../shell/view-commands';
-import { BrainHttpError, isHeldNote, type BrainRecord, type BrainRecordList, type BrainRecordRow, type HeldNote } from './brain';
+import { webUrlOk } from '../cards/create';
+import { BrainHttpError, confirmed, editable, readable, titleOf, word, type BrainRecord, type Found, type Row } from './brain';
 import { createHeldNoteEditor } from './held-note';
 import type { BoardView, ViewContext } from './registry';
 import { advanceViewNavigation, viewNavigation } from './visit';
-import { recordTargets, validBrainId, validBrainQuery, type BrainIdScheme } from './targets';
+import { recordTargets, validBrainId, validBrainQuery } from './targets';
 
 const HISTORY_LIMIT = 64;
 type Place = { mode: 'search' | 'held'; q: string; selected: string | null; id: string | null };
 /* gone says why the record that was open is not there any more. */
-type Snapshot = { place: Place; list: BrainRecordList; record: BrainRecord | null; gone: string; single: boolean; listError?: string };
+type Snapshot = { place: Place; list: Found; record: BrainRecord | null; gone: string; single: boolean; listError?: string };
 type Step = 'visit' | 'refresh' | 'back' | 'forward';
 type RecordsSurface = Pick<BoardView, 'hide' | 'dispose'> & {
   unsaved(): boolean;
@@ -21,9 +22,12 @@ const emptyPlace = (): Place => ({ mode: 'search', q: '', selected: null, id: nu
 const uuid = (id: unknown) => validBrainId(id) ? id.toLowerCase() : null;
 const sameList = (a: Place, b: Place) => a.mode === b.mode && (a.mode === 'held' || a.q === b.q);
 const samePlace = (a: Place, b: Place) => sameList(a, b) && a.id === b.id;
-const editable = (record: BrainRecord) => isHeldNote(record) && !record.page;
-const title = (record: { id: string; title: string | null }) => record.title || record.id;
-const trust = (value: string) => value === 'owner' ? 'Owner-confirmed' : 'Unconfirmed';
+/* What a record has beside its title, text, tags and links. */
+const BESIDE = ['title', 'text', 'tags', 'format'];
+const when = (at?: string) => at ? new Date(at).toLocaleString() : 'unknown';
+/* A draft whose note is not in the list says so. */
+type Listed = Row & { note?: string };
+type Name = { scheme: 'org-id' | 'markdown-id'; value: string };
 const widget = <K extends keyof HTMLElementTagNameMap>(tag: K, id: string, text?: string) => {
   const node = el(tag, null, text); node.id = `records-${id}`; return node;
 };
@@ -40,7 +44,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
   };
   const query = widget('input', 'query');
   query.type = 'search'; query.autocomplete = 'off';
-  query.placeholder = 'Title or text, tag:…, kind:…';
+  query.placeholder = 'Words, tag:…, -tag:…';
   const label = el('label', null, 'Brain query'); label.htmlFor = query.id;
   const search = widget('button', 'search', 'Search'); search.type = 'submit'; search.className = 'mini';
   const form = el('form', 'records-query-form'); form.setAttribute('role', 'search'); form.append(label, query, search);
@@ -70,11 +74,11 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
   const editor = createHeldNoteEditor(editHost, ctx, savedNote, draftsChanged);
 
   /* The rows of a list: what Brain gave, and in the held notes a row for each draft whose note is not among them. */
-  function rowsOf(from: Pick<Snapshot, 'place' | 'list' | 'single'> | null): BrainRecordRow[] {
+  function rowsOf(from: Pick<Snapshot, 'place' | 'list' | 'single'> | null): Listed[] {
     const rows = from?.list.records ?? [];
     if (!from || from.single || from.place.mode !== 'held') return rows;
-    return [...rows, ...editor.drafts().filter(note => !rows.some(row => row.id === note.id)).map(({ id, kind, title, tags, trust, updated_at }) =>
-      ({ id, kind, title, tags, trust, updated_at, snippet: 'Unsaved draft. The list from Brain does not have this note.' }))];
+    return [...rows, ...editor.drafts().filter(note => !rows.some(row => row.id === note.id)).map(note =>
+      ({ ...note, note: 'Unsaved draft. The list from Brain does not have this note.' }))];
   }
 
   function draftsChanged() {
@@ -85,11 +89,11 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     if (focused) markSelection(true);
   }
 
-  function savedNote(note: HeldNote) {
+  function savedNote(note: BrainRecord) {
     if (!shown || scope !== boardScope || !snapshot?.record || noteOpen !== uuid(note.id) ||
-        snapshot.record.revision > note.revision) return;
-    snapshot.record = { ...note, history: note.history ?? snapshot.record.history };
-    drawDetail(snapshot.record, false);
+        snapshot.record.base > note.base) return;
+    snapshot.record = note;
+    drawDetail(note, false);
   }
 
   function restore(): Place {
@@ -126,15 +130,15 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     const summary = count === undefined ? '' : snapshot!.single ? 'Showing just this record.' : count === 0
       ? (place.mode === 'held' ? 'No held notes found.' : 'No records match this query.')
       : `${count} ${count === 1 ? 'result' : 'results'}`;
-    status.textContent = error || summary + (snapshot?.list.truncated ? ' · Limited results' : '') +
+    status.textContent = error || summary + (snapshot?.list.more ? ' · Limited results' : '') +
       (snapshot?.listError ? ` · List unavailable: ${snapshot.listError}` : '');
     status.classList.toggle('records-error', !!error);
   }
 
-  function meta(kind: string, tags: string[], confirmed: string) {
+  function meta(record: Row) {
     const data = el('span', 'records-meta');
-    data.append(el('span', 'records-kind', kind), el('span', 'records-trust', trust(confirmed)));
-    for (const tag of tags) data.append(el('span', 'records-tag', tag));
+    if (confirmed(record)) data.append(el('span', 'records-trust', 'Owner-confirmed'));
+    for (const tag of record.tags) data.append(el('span', 'records-tag', tag));
     return data;
   }
 
@@ -150,46 +154,58 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     list.replaceChildren();
     for (const record of rowsOf(snapshot)) {
       const row = el('li');
-      const node = button(title(record), 'wb-records-open', record.id); node.className = 'records-row'; node.dataset.recordId = record.id;
-      node.append(meta(record.kind, record.tags, record.trust));
-      if (record.snippet) node.append(el('span', 'records-snippet', record.snippet));
+      const node = button(titleOf(record), 'wb-records-open', record.id); node.className = 'records-row'; node.dataset.recordId = record.id;
+      node.append(meta(record));
+      const snippet = record.note ?? readable(record).trim();
+      if (snippet) node.append(el('span', 'records-snippet', snippet));
       row.append(node); list.append(row);
     }
     markSelection();
   }
 
-  function linkSection(record: BrainRecord, outbound: boolean) {
-    const direction = outbound ? 'outbound' : 'inbound';
-    const section = widget('section', direction);
-    const heading = el('h3', null, outbound ? 'Outbound links' : 'Inbound links');
-    const links = el('ul');
-    for (const link of record.links) {
-      if (link.forward !== outbound) continue;
-      const row = el('li');
-      const node = button(title(link), `wb-records-follow-${direction}`, link.id); node.dataset.recordId = link.id;
-      row.append(node, el('span', 'records-link-meta', `${link.rel} · ${link.kind}`)); links.append(row);
-    }
-    section.append(heading, links.childElementCount ? links : el('p', 'records-muted', 'None'));
-    return section;
+  function section(id: string, heading: string, tag: 'ul' | 'ol', items: HTMLElement[], none = 'None') {
+    const node = widget('section', id), rows = el(tag); rows.append(...items);
+    node.append(el('h3', null, heading), items.length ? rows : el('p', 'records-muted', none));
+    return node;
   }
 
-  function recordHistory(record: BrainRecord) {
-    const section = widget('section', 'history'); section.append(el('h3', null, 'Revision history'));
-    if (record.history === null) section.append(el('p', 'records-muted', 'Revision history is unavailable.'));
-    else if (!record.history.length) section.append(el('p', 'records-muted', 'No revisions returned.'));
-    else {
-      const revisions = el('ol');
-      for (const item of record.history) {
-        revisions.append(el('li', null, `Revision ${item.revision} · ${item.title || 'Untitled'} · ${trust(item.trust)} · ${item.written_at}`));
-      }
-      section.append(revisions);
-    }
-    return section;
+  function linkRow(direction: 'outbound' | 'inbound', id: string | undefined, name: string, field: string, tags: string[] = []) {
+    const row = el('li'), to = id && button(name, `wb-records-follow-${direction}`, id);
+    if (to) to.dataset.recordId = id;
+    row.append(to || el('span', null, name + ' '), el('span', 'records-link-meta', [field || 'text', ...tags].join(' · ')));
+    return row;
   }
+  const outbound = (record: BrainRecord) => section('outbound', 'Outbound links', 'ul', record.links.flatMap(({ field, written, to, is, title, tags }) =>
+    is.length ? is.map(id => linkRow('outbound', id, title || written || id, field, tags)) : [linkRow('outbound', undefined, written || to, field)]));
+  const inbound = (record: BrainRecord) => section('inbound', 'Inbound links', 'ul', record.linked_by.map(({ id, title, field, tags }) => linkRow('inbound', id, title || id, field, tags)));
+
+  /* The answers under it, as they came. */
+  function thread(record: BrainRecord) {
+    const node = section('thread', 'Answers', 'ul', record.thread.map(answer => {
+      const row = el('li'), text = el('pre', 'records-answer', readable(answer) + (answer.cut ? '…' : ''));
+      const open = button(titleOf(answer), 'wb-records-visit', answer.id); open.dataset.recordId = answer.id;
+      row.append(open, el('span', 'records-link-meta', `${answer.made_by || 'unknown'} · ${when(answer.made_at)}`), text);
+      return row;
+    }));
+    if (record.more_in_thread) node.append(el('p', 'records-muted', 'There are more answers than are shown here.'));
+    return node;
+  }
+
+  function fieldsOf(record: BrainRecord) {
+    const rows = el('dl', 'records-fields');
+    for (const [name, value] of Object.entries(record.body)) {
+      if (BESIDE.includes(name) || record.links.some(link => link.field === name)) continue;
+      const row = el('div'); row.append(el('dt', null, name), el('dd', null, word(value))); rows.append(row);
+    }
+    return rows.childElementCount ? [rows] : [];
+  }
+
+  const versions = (record: BrainRecord) => section('history', 'Earlier versions', 'ol', (record.versions ?? []).map(({ body, gone, changed_by, changed_at }) =>
+    el('li', null, `${when(changed_at)} · ${changed_by} · ${word(body.title) || 'Untitled'}${gone ? ' · taken away' : ''}`)));
 
   function drawDetail(record: BrainRecord | null, updateEditor = true) {
     const focusedDetail = readout.contains(document.activeElement) || related.contains(document.activeElement);
-    const editing = record && place.mode === 'held' && isHeldNote(record) && (!record.page || draftOf(record.id)) ? record : null;
+    const editing = record && place.mode === 'held' && (editable(record) || draftOf(record.id)) ? record : null;
     if (!editing || uuid(editing.id) !== noteOpen) closeEditor();
     const gone = snapshot?.gone ? [el('p', null, snapshot.gone)] : [];
     if (!record) {
@@ -197,16 +213,22 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
       return;
     }
     detail.hidden = false; detail.dataset.recordId = record.id;
-    const heading = widget('h2', 'title', title(record)); heading.tabIndex = -1;
-    const revision = el('p', 'records-muted', `Revision ${record.revision} · ${record.updated_at}`);
+    const heading = widget('h2', 'title', titleOf(record)); heading.tabIndex = -1;
+    const changed = el('p', 'records-muted', record.changed_at ? `Changed ${when(record.changed_at)} by ${record.changed_by}` : record.place);
     const id = el('code', 'records-id', record.id);
-    readout.replaceChildren(heading, meta(record.kind, record.tags, record.trust), revision, id, ...gone);
-    if (record.page) readout.append(el('p', null, 'This note is an HTML page. Brain takes its text from the page, so it cannot be edited here.'));
-    if (!editing) {
-      readout.append(widget('pre', 'body', record.body));
-      if (editable(record)) readout.append(button('Edit held note', 'wb-records-edit-held'));
+    readout.replaceChildren(heading, meta(record), changed, id, ...fieldsOf(record), ...gone);
+    if (record.at) {
+      const at = el('a', 'records-at', record.at);
+      if (webUrlOk(record.at)) { at.href = record.at; at.target = '_blank'; at.rel = 'noopener noreferrer'; }
+      readout.append(at);
     }
-    related.replaceChildren(linkSection(record, true), linkSection(record, false), recordHistory(record));
+    if (record.gone) readout.append(el('p', null, 'This was taken away: it is in no list any more.'));
+    if (record.body.format === 'html') readout.append(el('p', null, 'This is an HTML page: these are the words on it, and it cannot be edited here.'));
+    if (!editing) {
+      readout.append(widget('pre', 'body', readable(record)));
+      if (editable(record)) readout.append(button('Edit the text', 'wb-records-edit-held'));
+    }
+    related.replaceChildren(...(record.thread.length ? [thread(record)] : []), outbound(record), inbound(record), versions(record));
     if (editing && updateEditor) {
       noteOpen = uuid(editing.id); editHost.hidden = false; editor.show(editing);
     }
@@ -215,12 +237,17 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
 
   const draftOf = (id: string | null) => editor.drafts().find(note => note.id === id);
 
-  async function read(next: Place, request: AbortSignal, refreshList: boolean, identifier?: { scheme: BrainIdScheme; value: string }): Promise<Snapshot> {
-    // Exact targets require only their own lookup. A token can see a node
-    // without permission to search or list notes. Refresh can try both.
-    const lookup = identifier ? brain.recordByIdentifier(identifier.scheme, identifier.value, request) : next.id ? brain.record(next.id, request) : null;
+  /* An Org or Markdown note has a name for its ID; `id:` in a newer text is the ID of the record itself. */
+  const named = ({ scheme, value }: Name, request: AbortSignal) => brain.show(`${scheme}:${value}`, request).catch((error: unknown) => {
+    if (scheme === 'org-id' && validBrainId(value) && error instanceof BrainHttpError && error.status === 404) return brain.show(value, request);
+    throw error;
+  });
+
+  async function read(next: Place, request: AbortSignal, refreshList: boolean, identifier?: Name): Promise<Snapshot> {
+    // Exact targets require only their own lookup. Refresh can try both.
+    const lookup = identifier ? named(identifier, request) : next.id ? brain.show(next.id, request) : null;
     const listing = !lookup || refreshList
-      ? (next.mode === 'held' ? brain.heldNotes(request) : brain.records(next.q, request))
+      ? (next.mode === 'held' ? brain.notes(request) : brain.search(next.q, request))
         .then(list => ({ list }), (error: unknown) => ({ error }))
       : null;
     // The list of a refresh does not depend on the open record: that may be the one that was deleted.
@@ -231,10 +258,6 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
       gone = 'This record is gone: Brain has none with this id that Workbench may read.';
       return null;
     });
-    if (record && next.mode === 'held' && !isHeldNote(record)) {
-      if (!refreshList && !draft()) throw new Error('This record is not a held note.');
-      gone = 'This record is gone from the held notes: its text comes from a file now.'; record = null;
-    }
     if (gone) record = draft() ?? null;
     const loaded = await listing;
     const cached = scope === boardScope && snapshot && !snapshot.single && sameList(snapshot.place, next) ? snapshot.list : null;
@@ -245,10 +268,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
       listError = loaded.error instanceof Error ? loaded.error.message : String(loaded.error);
     }
     const single = !list;
-    if (!list) {
-      const { id, kind, title, tags, trust, updated_at } = record!;
-      list = { records: [{ id, kind, title, tags, trust, updated_at }], truncated: false };
-    }
+    list ??= { records: [record!], more: false };
     const id = record ? record.id.toLowerCase() : null;
     const preferred = identifier ? id : next.selected;
     const rows = rowsOf({ place: next, list, single });
@@ -268,7 +288,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
       future.length = 0;
     }
     const prior = snapshot?.record;
-    if (prior && next.record && prior.id === next.record.id && prior.revision > next.record.revision) next.record = prior;
+    if (prior && next.record && prior.id === next.record.id && prior.base > next.record.base) next.record = prior;
     const redrawRows = snapshot?.list !== next.list;
     if (place.q !== next.place.q) query.value = next.place.q;
     snapshot = next; place = next.place; visited = true;
@@ -355,21 +375,23 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     if (row) return navigate({ ...place, selected: row.id, id: row.id }, 'visit');
   }, { optional: 'string' }, hasRows, 'records');
   commands.bind('records', 'RET', 'wb-records-open');
-  command('wb-records-edit-held', 'open the current held note in the editor', () => {
+  command('wb-records-edit-held', 'edit the text of the current record', () => {
     if (snapshot?.record && editable(snapshot.record)) return navigate(targetPlace(place, { kind: 'held-note', id: snapshot.record.id }), 'visit');
   }, () => place.mode !== 'held' && snapshot?.record && editable(snapshot.record), 'e');
   command('wb-records-save', 'save the current held note', () => editor.save(), () => editor.canSave(), 'C-s', 's');
-  for (const outbound of [true, false]) {
-    const direction = outbound ? 'outbound' : 'inbound', action = `wb-records-follow-${direction}` as const;
+  commands.register('wb-records-visit', 'Records: open a record by its ID', id => navigate(targetPlace(place, { kind: 'brain', id }), 'visit'), { string: 'Brain record ID: ' }, undefined, 'records');
+  const leads = { outbound: () => snapshot?.record?.links.flatMap(link => link.is) ?? [], inbound: () => snapshot?.record?.linked_by.map(link => link.id) ?? [] };
+  for (const direction of ['outbound', 'inbound'] as const) {
+    const action = `wb-records-follow-${direction}` as const;
     commands.register(action, `Records: choose an ${direction} link`, id => {
       if (id === undefined) {
         const link = related.querySelector<HTMLElement>(`#records-${direction} button`);
         if (link) { supersede(); link.focus(); }
-      } else if (snapshot?.record?.links.some(link => link.id === id && link.forward === outbound)) {
+      } else if (leads[direction]().includes(id)) {
         return navigate(targetPlace(place, { kind: 'brain', id }), 'visit');
       }
-    }, { optional: 'string' }, () => snapshot?.record?.links.some(link => link.forward === outbound), 'records');
-    commands.bind('records', outbound ? 'o' : 'i', action);
+    }, { optional: 'string' }, () => leads[direction]().length, 'records');
+    commands.bind('records', direction === 'outbound' ? 'o' : 'i', action);
   }
 
   return {
