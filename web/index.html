@@ -101,10 +101,10 @@
   <div class="ed-main">
     <div class="ed-head">
       <span id="ed-crumb"></span>
-      <button class="tb" id="ed-brain-backlinks" aria-expanded="false" aria-controls="ed-brain-links">Brain backlinks</button>
+      <button class="tb" id="ed-brain-backlinks" aria-expanded="false" aria-controls="ed-brain-links">second-brain backlinks</button>
       <button class="tb" id="ed-canvas" title="Show this spot on the canvas">Show on canvas</button>
     </div>
-    <section id="ed-brain-links" aria-label="Brain backlinks at point" hidden></section>
+    <section id="ed-brain-links" aria-label="second-brain backlinks at point" hidden></section>
     <div id="ed-host"></div>
   </div>
   <aside class="ed-info">
@@ -132,7 +132,7 @@
       <label>retention <input id="rv-ret" type="range" min="0.70" max="0.97" step="0.01" value="0.90"> <span id="rv-retv" class="rv-stat">0.90</span></label>
       <span class="muted" id="rv-source"></span>
       <span class="muted" id="rv-pending" role="status" hidden></span>
-      <button class="tb" id="rv-reload" title="Re-read cards, decks and new reviews from Brain">↻</button>
+      <button class="tb" id="rv-reload" title="Re-read cards, decks and new reviews from second-brain">↻</button>
     </header>
     <main class="rv-main">
       <div class="rv-modes" id="rv-modes"><span>Answer by</span>
@@ -157,35 +157,35 @@
         <button class="tb" id="rv-undo">undo</button><button class="tb" id="rv-suspend">suspend</button><button class="tb" id="rv-bury">bury</button><button class="tb" id="rv-open">open record</button><button class="tb" id="rv-ask">ask the assistant</button></div>
     </main>
     <aside class="rv-side">
-      <section><h4>Brain record · <span id="rv-srcfile"></span></h4><pre id="rv-src"></pre></section>
+      <section><h4>second-brain record · <span id="rv-srcfile"></span></h4><pre id="rv-src"></pre></section>
       <section><h4>FSRS-6 state</h4><div class="rv-kv" id="rv-state"></div><p class="muted">Derived from the log with the FSRS-6 default parameters; the daemon can fit the 21 parameters to an Anki revlog later.</p></section>
-      <section><h4>Review log · <span>Brain</span></h4><div class="rv-log" id="rv-log"></div><p class="muted">Append-only. Scheduling state is recomputed from these lines, never stored on the card.</p></section>
+      <section><h4>Review log · <span>second-brain</span></h4><div class="rv-log" id="rv-log"></div><p class="muted">Append-only. Scheduling state is recomputed from these lines, never stored on the card.</p></section>
     </aside>
   </div>
 </section>
 
-<section id="v-records" class="view" hidden aria-label="Brain records"></section>
+<section id="v-records" class="view" hidden aria-label="second-brain records"></section>
 
 <section id="v-tasks" class="view" hidden aria-label="Tasks">
   <div id="tk-tools">
     <div id="tk-arrangements" role="group" aria-label="Task arrangement" hidden>
-      <button type="button" data-task-view="columns" title="Show brain tasks in columns">Columns</button>
-      <button type="button" data-task-view="agenda" title="Show brain tasks in the agenda">Agenda</button>
-      <button type="button" data-task-view="open-tasks-by-state" title="Show open Brain tasks by state">Open tasks</button>
+      <button type="button" data-task-view="columns" title="Show second-brain tasks in columns">Columns</button>
+      <button type="button" data-task-view="agenda" title="Show second-brain tasks in the agenda">Agenda</button>
+      <button type="button" data-task-view="open-tasks-by-state" title="Show open second-brain tasks by state">Open tasks</button>
     </div>
     <div id="tk-agenda-nav" hidden>
       <h3 id="tk-agenda-title"></h3>
       <button type="button" id="tk-agenda-today">Return to today</button>
     </div>
     <div id="tk-status" role="status"></div>
-    <button id="tk-retry" type="button" title="Retry loading brain tasks" hidden>Retry</button>
+    <button id="tk-retry" type="button" title="Retry loading second-brain tasks" hidden>Retry</button>
     <div id="tk-brain-tools" hidden>
       <form id="tk-brain-capture">
         <input id="tk-brain-quick" aria-label="Quick capture" placeholder="Quick capture" autocomplete="off" title="Title -- #tag due:YYYY-MM-DD scheduled:YYYY-MM-DD">
         <button type="submit">Add</button>
       </form>
       <button type="button" id="tk-brain-new" title="Add with fields">New…</button>
-      <button type="button" id="tk-brain-search" title="Filter brain tasks">Filter…</button>
+      <button type="button" id="tk-brain-search" title="Filter second-brain tasks">Filter…</button>
       <span id="tk-brain-filters"></span>
     </div>
     <div id="tk-brain-keys" class="muted small" hidden>See Workbench help for Tasks keys</div>
@@ -225,7 +225,7 @@
   </dialog>
   <dialog id="tk-brain-filter" class="tk-dialog" aria-labelledby="tk-brain-filter-title">
     <form>
-      <h3 id="tk-brain-filter-title">Filter brain tasks</h3>
+      <h3 id="tk-brain-filter-title">Filter second-brain tasks</h3>
       <label>Search <input name="q" placeholder='axon tag:home -tag:dish' autocomplete="off"></label>
       <label>Tag <input name="tag" autocomplete="off"></label>
       <label><span id="tk-filter-state-label">State</span><select name="state" aria-labelledby="tk-filter-state-label"><option value="">All</option><option value="open">Open</option><option value="closed">Closed</option></select></label>
@@ -376,7 +376,7 @@
           <dt>Artifact node</dt><dd>An HTML page in a sandboxed frame. It reaches the world only through <code>wb.use()</code>; you allow each capability once. ✎ edits the source as a page, "Artifact: publish from this page" ships it.</dd>
           <dt>Node kinds</dt><dd>Shell (real PTY: run claude code, oh-my-pi or anything), Web (a page in a frame; ↗ opens it outside when the site refuses frames), Artifact (sandboxed HTML page: published from a page or by an agent, or backed by a file any agent writes, reloaded on change), Sketch (write or draw with the pen), Page, Folder.</dd>
           <dt>Review</dt><dd>Reveal a card’s answer and grade it. Answer by thinking, typing or drawing.</dd>
-          <dt>Tasks</dt><dd>Brain shows tasks in Columns or Agenda. Capture with just a title or open the editor for all fields.</dd>
+          <dt>Tasks</dt><dd>second-brain shows tasks in Columns or Agenda. Capture with just a title or open the editor for all fields.</dd>
         </dl>
       </section>
       <section>

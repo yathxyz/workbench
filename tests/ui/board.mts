@@ -154,7 +154,7 @@ const appendNote = async (path: string, text: string) => {
   const res = await api('/api/notes/append', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, text }) });
   if (!res.ok) throw new Error(`Writing ${path}: ${res.status} ${await res.text()}`);
 };
-// review view: Brain's cards, answered in the page (tests/ui/review-brain.mts)
+// review view: second-brain's cards, answered in the page (tests/ui/review-brain.mts)
 const reviewDeck = { id: uuid(100), title: 'fixture' };
 const reviewBrain = new ReviewBrain(Array.from({ length: 10 }, (_, i) => basic(i + 1, `Review question ${i}`, 'excellence virtue', { decks: [reviewDeck.id] })), [reviewDeck]);
 await reviewBrain.install(p);
@@ -166,8 +166,8 @@ check('reveal shows answer and intervals', !(await p.$eval('#rv-answer', (e: HTM
 await p.keyboard.press('3');
 await until(() => reviewBrain.reviews.length === 1);
 st = { log: reviewBrain.reviews, due: await p.textContent('#rv-due'), done: await p.textContent('#rv-done') };
-check('grade sends a review to Brain', st.log.length === 1 && st.log[0].grade === 3 && st.due === '9' && st.done === '1', JSON.stringify(st));
-check('a review carries Brain\'s fields only, with a UUID of its own', /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/.test(st.log[0].id) &&
+check('grade sends a review to second-brain', st.log.length === 1 && st.log[0].grade === 3 && st.due === '9' && st.done === '1', JSON.stringify(st));
+check('a review carries second-brain\'s fields only, with a UUID of its own', /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/.test(st.log[0].id) &&
   Object.keys(reviewBrain.posts[0][0]).sort().join() === 'card,duration_ms,grade,id,mode,reviewed_at', reviewBrain.posts[0]);
 await p.keyboard.press('u');
 await until(() => reviewBrain.reviews.length === 2);

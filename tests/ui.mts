@@ -50,7 +50,7 @@ const whole: readonly (readonly [string, readonly string[], readonly URL[]])[] =
   ['mounted core', prefixArgs, [
     ...['0100', '0200', '1100', '4500', '4600', '6402', '6411', '6424', '6432'].map(numbered),
     mountedBoardState,
-    numbered('8150'), // Records state and configured Brain reads are mount-local.
+    numbered('8150'), // Records state and configured second-brain reads are mount-local.
     new URL('./ui/prefix.mts', import.meta.url),
   ]],
 ] : [

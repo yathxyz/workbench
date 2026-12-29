@@ -104,7 +104,7 @@ await section('The row of a draft goes when the draft is saved (N109)', () => wi
   const { held, otherHeld } = f, { p, button, open, idle, row, type, show } = await drafting();
   const release = Promise.withResolvers<void>();
   try {
-    // Brain has the note, but its list does not give it.
+    // second-brain has the note, but its list does not give it.
     await p.route(url => url.pathname.endsWith('/api/brain/find') && url.searchParams.get('tag') === 'note', async route => {
       const response = await route.fetch(), body = await response.json();
       await route.fulfill({ response, json: { found: body.found.filter((x: { id: string }) => x.id !== held.id) } });
@@ -131,12 +131,12 @@ await section('The row of a draft goes when the draft is saved (N109)', () => wi
 await section('A draft whose latest revision is not known can be discarded (N109)', () => withRecordService(async f => {
   const { held } = f, { p, button, asks, type, discard, show } = await drafting();
   try {
-    // Brain refuses a save over a newer revision, and the note is deleted before it can be read again.
+    // second-brain refuses a save over a newer revision, and the note is deleted before it can be read again.
     await show(held.id); await type('Mine. ');
     f.edit(held.id, { text: 'Theirs.' });
     await p.route('**/api/brain/save', async route => { const response = await route.fetch(); f.forget(held.id); await route.fulfill({ response }); }, { times: 1 });
     await button('Save held note').click();
-    await p.locator('.held-note-status').getByText('Brain did not confirm the latest revision', { exact: false }).waitFor();
+    await p.locator('.held-note-status').getByText('second-brain did not confirm the latest revision', { exact: false }).waitFor();
     check('A draft whose latest revision is not known cannot be saved', await button('Save held note').isDisabled());
     check('but can be discarded', await button('Discard draft').isEnabled());
     if (await button('Discard draft').isEnabled()) { await discard(); check('and then holds back nothing', !await asks()); }

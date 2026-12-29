@@ -2,7 +2,7 @@ import type { Page } from 'playwright-core';
 import { ReviewBrain, basic, open, pickDeck, reveal, reviewPage, text, uuid } from '../review-brain.mts';
 import { check, section } from '../shared.mts';
 
-// The cases and their values are Brain's own, from tests/test_due.py of Brain 0.25.0.
+// The cases and their values are second-brain's own, from tests/test_due.py of second-brain 0.25.0.
 const HOUR = 3600000, DAY = 24 * HOUR;
 const START = Date.parse('2022-11-29T12:30:00Z');
 const iso = (at: number) => new Date(at).toISOString();
@@ -14,7 +14,7 @@ const list = async (p: Page, at: number): Promise<string[]> => {
   return lines.split('\n').map(line => line.split(' ')[0]!);
 };
 
-/* Cards that Brain says come back at a time: each is not due a second before it, and due then. */
+/* Cards that second-brain says come back at a time: each is not due a second before it, and due then. */
 class Returns {
   brain = new ReviewBrain(); due: { id: string; what: string; at: number }[] = [];
   add(what: string, reviews: [grade: number, at: number][], at: number) {
@@ -33,7 +33,7 @@ class Returns {
   }
 }
 
-await section('Review brings a card back when Brain does (N106)', async () => {
+await section('Review brings a card back when second-brain does (N106)', async () => {
   const published = new Returns();
   const grades = [3, 3, 3, 3, 3, 3, 1, 1, 3, 3, 3, 3, 3], days = [0, 2, 11, 46, 163, 498, 0, 0, 2, 4, 7, 12, 21];
   let made = START;
@@ -54,7 +54,7 @@ await section('Review brings a card back when Brain does (N106)', async () => {
     await setTime(p, START);
     await published.brain.install(p); await open(p);
     const wrong = await published.wrong(p);
-    check('A card comes back after the intervals Brain is tested with', !wrong.length, wrong);
+    check('A card comes back after the intervals second-brain is tested with', !wrong.length, wrong);
   } finally { await p.close(); }
 
   const morning = new Returns();
@@ -74,7 +74,7 @@ await section('Review brings a card back when Brain does (N106)', async () => {
   } finally { await q.close(); }
 });
 
-await section('Review counts the days between reviews as Brain does (N106)', async () => {
+await section('Review counts the days between reviews as second-brain does (N106)', async () => {
   const first = '2026-06-10T20:00:00Z', spring = '2026-03-28T04:00:00Z';
   const cases = [
     ['the same evening', first, '2026-06-11T02:00:00Z', 0], ['the next morning', first, '2026-06-11T07:00:00Z', 1],
@@ -93,13 +93,13 @@ await section('Review counts the days between reviews as Brain does (N106)', asy
       await p.locator('#rv-face').getByText(title, { exact: true }).waitFor();
       shown[title] = await p.evaluate(() => { const s = [...document.querySelectorAll('#rv-state span')].map(x => x.textContent); return s[s.indexOf('stability S') + 1]!; });
     }
-    // What Brain's remember() makes of good after good at 0, 1 and 2 days.
+    // What second-brain's remember() makes of good after good at 0, 1 and 2 days.
     const stability = ['2.31 d', '7.32 d', '10.96 d'];
     check('Good after good is worth what the owner\'s days say', cases.every(([title, , , days]) => shown[title] === stability[days]), shown);
   } finally { await p.close(); }
 });
 
-await section('Review lifts, orders and counts as Brain does (N106)', async () => {
+await section('Review lifts, orders and counts as second-brain does (N106)', async () => {
   const now = Date.parse('2026-06-10T12:00:00Z'), ago = (ms: number) => now - ms, MIN = 60000;
   const names = ['new', 'later', 'two days', 'one day', 'slightly', 'very', 'learning', 'waiting', 'second'];
   const ordered = new ReviewBrain(names.map((name, i) => basic(i + 1, name, 'answer')));
@@ -124,7 +124,7 @@ await section('Review lifts, orders and counts as Brain does (N106)', async () =
     ['buried last night', true, [[-2, ago(9 * HOUR)]]],
     ['again yesterday and good today', false, [[1, ago(DAY)], [3, ago(5 * MIN)]]],
     ['again and good an hour ago', false, [[1, ago(70 * MIN)], [3, ago(60 * MIN)]]],
-    ['a time after Brain received it', true, [[3, Date.parse('9999-12-31T23:59:59Z'), ago(3 * DAY)]]],
+    ['a time after second-brain received it', true, [[3, Date.parse('9999-12-31T23:59:59Z'), ago(3 * DAY)]]],
   ];
   const brain = new ReviewBrain(cases.map(([name], i) => basic(i + 1, name, 'answer')));
   for (const [i, [, , reviews]] of cases.entries()) for (const [grade, made, received] of reviews) {

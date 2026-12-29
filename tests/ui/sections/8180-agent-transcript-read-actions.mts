@@ -135,19 +135,20 @@ await section('Read actions stay in the mounted ACP transcript', async () => {
     const url = p.url(), refused = await viewer.evaluate(async (el, { form, link }) => {
       const { L, Ed } = window, f = Ed.E.frames.find(frame => frame.root === el)!;
       const text = f.buffer.text, start = text.indexOf(form), destination = text.indexOf(link);
-      if (start < 0 || destination < 0) return false;
+      if (start < 0 || destination < 0) throw new Error('the transcript has no form or no link');
       L.set('wb-transcript-test-evaluated', false);
       const denied = async (command: string, args?: unknown[]) => {
         try { await L.call(command, args); return false; }
         catch (error) { return error instanceof Error && error.message.includes('Agent transcript text is data.'); }
       };
-      const evalDenied = await denied('eval-region', [start + 1, start + form.length + 1]);
+      const taken = await denied('eval-region', [start + 1, start + form.length + 1]) ? [] : ['eval-region with a region'];
       f.setPoint(destination + 2);
-      const linkDenied = await denied('wb-org-open-at-point');
-      return evalDenied && linkDenied && !L.get('wb-transcript-test-evaluated') && Ed.E.current === f.buffer;
+      for (const command of ['eval-buffer', 'eval-region', 'eval-last-sexp', 'eval-print-last-sexp', 'eval-defun', 'babel-execute-src-block', 'babel-execute-buffer', 'markdown-ctrl-c-ctrl-c',
+        'wb-org-open-at-point', 'wiki-follow', 'markdown-follow-ref', 'second-brain-follow']) if (!await denied(command)) taken.push(command);
+      return { taken, evaluated: L.get('wb-transcript-test-evaluated'), here: Ed.E.current === f.buffer };
     }, { form, link });
-    check('Native eval-region and Workbench Org follow reject the selected journal without evaluating or navigating',
-      refused && p.url() === url && p.context().pages().length === 1);
+    check('Every command that evaluates or follows a link rejects the selected journal without evaluating or navigating',
+      !refused.taken.length && !refused.evaluated && refused.here && p.url() === url && p.context().pages().length === 1, refused);
     await viewer.locator('.ed-input').focus(); await search('unclosed code'); await key('Enter'); await chord('b');
     await p.getByText('There is no complete fenced code block at point.').waitFor();
     check('A code fence cannot close in a separate message', await dialog.isHidden() && await clipboard() === code);

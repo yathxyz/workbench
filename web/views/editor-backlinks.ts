@@ -33,12 +33,12 @@ export function installEditorNoteKeys(ed: EdwinApi): void {
 
 export function mountEditorBacklinks(ctx: ViewContext): void {
   const button = $('#ed-brain-backlinks')!, panel = $('#ed-brain-links')!;
-  const command = 'wb-editor-brain-backlinks';
+  const command = 'wb-editor-second-brain-backlinks';
   const toggle = () => {
     if (stop) { stop(); return; }
     const ed = FR.Ed, frame = ED.frame, buffer = frame?.buffer;
-    if (!ed || !frame || !noteBuffer(buffer)) throw new Error('Open an Org or Markdown file in Editor to follow its Brain backlinks.');
-    if (!ed.onSelectedBufferChange) throw new Error('Following Brain backlinks needs an Edwin image with buffer-change notifications.');
+    if (!ed || !frame || !noteBuffer(buffer)) throw new Error('Open an Org or Markdown file in Editor to follow its second-brain backlinks.');
+    if (!ed.onSelectedBufferChange) throw new Error('Following second-brain backlinks needs an Edwin image with buffer-change notifications.');
     const watch = new AbortController(), { signal } = watch, visit = currentVisit();
     const file = buffer.id, path = buffer.meta.file;
     const org = isOrgFile(buffer), scheme = org ? 'org-id' : 'markdown-id';
@@ -80,7 +80,7 @@ export function mountEditorBacklinks(ctx: ViewContext): void {
           await ctx.open('records', { kind: 'brain', id: picked.target });
           return;
         }
-        const header = el('strong', null, 'Brain backlinks: ');
+        const header = el('strong', null, 'second-brain backlinks: ');
         header.append(isolatedText(titleOf(record)));
         panel.replaceChildren(header);
         let count = 0;
@@ -94,7 +94,7 @@ export function mountEditorBacklinks(ctx: ViewContext): void {
         }
         if (!count) panel.append(el('span', null, 'No incoming links.'));
       } catch {
-        if (current()) panel.textContent = 'Brain backlinks are unavailable.';
+        if (current()) panel.textContent = 'second-brain backlinks are unavailable.';
         else if (!life.signal.aborted) last = undefined;
       }
     };
@@ -123,7 +123,7 @@ export function mountEditorBacklinks(ctx: ViewContext): void {
     panel.hidden = false; button.setAttribute('aria-expanded', 'true');
     return update();
   };
-  ctx.commands.register(command, 'Editor: follow Brain backlinks at point', toggle, undefined, () => !!stop || noteBuffer(ED.frame?.buffer), 'editor');
+  ctx.commands.register(command, 'Editor: follow second-brain backlinks at point', toggle, undefined, () => !!stop || noteBuffer(ED.frame?.buffer), 'editor');
   ctx.commands.bind('editor-notes', 'C-c w b', command);
   ctx.commands.bind('editor', 'C-c n l', command);
   button.dataset.command = command;

@@ -101,7 +101,7 @@ export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSave
     fallback.hidden = !!edit.frame;
     if (!edit.frame) fallback.textContent = edit.draft.text;
     const message = edit.draft.busy ? 'Saving held note…' : clash ? 'Revision conflict. Your draft was kept.'
-      : edit.message || (edit.draft.needsRefresh ? 'Brain did not confirm the latest revision. Refresh this note before saving.'
+      : edit.message || (edit.draft.needsRefresh ? 'second-brain did not confirm the latest revision. Refresh this note before saving.'
         : dirty ? 'Unsaved draft' : '');
     if (status.textContent !== message) status.textContent = message;
     onDrafts();

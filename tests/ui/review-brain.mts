@@ -2,9 +2,9 @@ import type { Page, Route } from 'playwright-core';
 import { ORIGIN, newDaemonContext, newDaemonPage } from './daemon.mts';
 import { watchErrors } from './shared.mts';
 
-// Brain's flashcards, decks and reviews as wb-web forwards them (/api/cards, /api/decks, /api/reviews),
-// answered in the page: no Brain is reached. Reviews keep the order they
-// came in, with Brain's cursors, and a review sent again with its id is answered `existing`.
+// second-brain's flashcards, decks and reviews as wb-web forwards them (/api/cards, /api/decks, /api/reviews),
+// answered in the page: no second-brain is reached. Reviews keep the order they
+// came in, with second-brain's cursors, and a review sent again with its id is answered `existing`.
 export interface FakeCard { id: string; title: string; props: Record<string, string | number>; tags?: string[]; decks?: string[] }
 export interface FakeDeck { id: string; title: string }
 type Stored = ReviewLine & { cursor: string };
@@ -13,13 +13,13 @@ type Reply = { status: number; body: Record<string, unknown> };
 export const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
 export const basic = (n: number, front: string, back: string, more: Partial<FakeCard> & { props?: FakeCard['props'] } = {}): FakeCard =>
   ({ id: uuid(n), title: front, tags: [], decks: [], ...more, props: { front, back, ...more.props } });
-const UNAVAILABLE: Reply = { status: 503, body: { error: 'Brain is unavailable', code: 'brain_unavailable' } };
+const UNAVAILABLE: Reply = { status: 503, body: { error: 'second-brain is unavailable', code: 'brain_unavailable' } };
 
 export class ReviewBrain {
   cards: FakeCard[]; decks: FakeDeck[]; reviews: Stored[] = [];
   /* Every POST body's reviews, answered or not, and how many reads of each route. */
   posts: ReviewLine[][] = []; reads = { cards: 0, decks: 0, reviews: 0 };
-  /* Brain out of reach: reads and writes answer 503; writesDown, writes only; decksDown and
+  /* second-brain out of reach: reads and writes answer 503; writesDown, writes only; decksDown and
      reviewsDown, that read only; downAfter, reads of reviews after that cursor or a later one. */
   down = false; writesDown = false; decksDown = false; reviewsDown = false; downAfter = Infinity;
   /* Answers the next POST with a 200 HTML page (a sign-in page after a redirect), storing nothing. */

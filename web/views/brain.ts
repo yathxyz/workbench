@@ -1,7 +1,7 @@
 import { appPath } from '../core/urls';
 import { hFetch } from '../places/filesystem';
 
-// The second brain, over Workbench's server, which holds the keys. A record is free JSON: only
+// second-brain, over Workbench's server, which holds the keys. A record is free JSON: only
 // the fields that a view needs are read, and none has to be there or to be of the right kind.
 export type Row = {
   id: string; title: string; place: string; at?: string; tags: string[]; change: number; gone?: boolean;
@@ -23,11 +23,14 @@ export class BrainHttpError extends Error {
   readonly code: string; readonly status: number;
   constructor(message: string, code: string, status: number) { super(message); this.code = code; this.status = status; }
 }
+/* A read without an answer by then counts as failed. A save has no such limit: it may have been taken. */
+const ANSWER_MAX = 60 * 1000;
 async function request<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
+  if (!body) signal = AbortSignal.any([AbortSignal.timeout(ANSWER_MAX), ...(signal ? [signal] : [])]);
   const r = await hFetch(null, '/api/brain/' + path, { method: body ? 'POST' : 'GET', signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
     ...(body && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }) });
   const value = await r.json().catch(() => null);
-  if (!r.ok || !value) throw new BrainHttpError(value?.error || 'brain is unavailable', value?.code || '', r.status);
+  if (!r.ok || !value) throw new BrainHttpError(value?.error || 'second-brain is unavailable', value?.code || '', r.status);
   return value;
 }
 const query = (params: Param) => {

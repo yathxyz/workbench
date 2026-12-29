@@ -164,6 +164,24 @@ async fn the_page_asks_the_service_through_the_server_and_never_sees_a_key() {
         );
         assert_eq!(away.json()["code"], "brain_unavailable");
     }
+    // The journal says each way of failing once, and that it is over; never what was asked for.
+    for words in ["malformed", "broken"] {
+        get(&format!("find?words={words}")).await;
+    }
+    get("find?tag=issue&words=a+%26+b&full=1").await;
+    let log = web.wait_log("second-brain answers again", 1).await;
+    let said: Vec<_> = (log.lines())
+        .filter(|l| l.contains("second-brain") && l.contains("GET find"))
+        .collect();
+    let says = |line: &str, status: &str| line.contains(&format!("status={status}"));
+    assert_eq!(said.len(), 5, "{log}");
+    for (line, status) in said.iter().zip(["401", "307", "200", "500"]) {
+        assert!(line.contains("WARN") && says(line, status), "{log}");
+    }
+    assert!(
+        !log.contains("words") && !log.contains("the database is away"),
+        "{log}"
+    );
 
     while asked.try_recv().is_ok() {}
     let made = save(r#"{"body":{"title":"New ✓","tags":["issue"]}}"#).await;
@@ -183,7 +201,7 @@ async fn the_page_asks_the_service_through_the_server_and_never_sees_a_key() {
     assert_eq!(stale.status, 409);
     assert_eq!(
         stale.json(),
-        json!({"error": "Brain refused this", "more": null})
+        json!({"error": "second-brain refused this", "more": null})
     );
     assert_eq!(save(r#"["No"]"#).await.status, 400);
     let bare = web
@@ -191,6 +209,24 @@ async fn the_page_asks_the_service_through_the_server_and_never_sees_a_key() {
         .without("X-Workbench-Proxy-Secret");
     assert_eq!(bare.send().await.status, 403);
     assert!(!web.log().contains(FIRST));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_journal_tells_the_two_keys_apart() {
+    let (addr, _asked) = service("", |key, what, _| match what {
+        "GET /v1/whoami" if key == READS => (200, json!({"key": {"name": "marks"}})),
+        "GET /v1/whoami" => (401, json!({"error": "this needs a key"})),
+        _ => (404, json!({"error": "no"})),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let web = configured(dir.path(), addr, "");
+    for _ in 0..3 {
+        assert_eq!(web.req("GET", "/api/brain/seen").send().await.status, 403);
+    }
+    let log = web.wait_log("GET whoami", 1).await;
+    assert_eq!(log.matches("GET whoami").count(), 1, "{log}");
+    assert!(!log.contains("answers again"), "{log}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -463,9 +499,10 @@ async fn flashcards_come_from_the_helper_with_the_first_key() {
     let (cards, mut asked) = service("/cards", |_, what, body| match what {
         "GET /v1/cards?limit=1000&after=" => (
             200,
-            json!({"cards": [{"id": ID, "title": "Q"}], "next_cursor": ID}),
+            json!({"cards": [{"id": ID, "title": "Q"}], "next_cursor": "1&limit=2"}),
         ),
-        what if what == format!("GET /v1/cards?limit=1000&after={ID}") => (
+        // A cursor is one value, whatever is in it.
+        "GET /v1/cards?limit=1000&after=1%26limit%3D2" => (
             200,
             json!({"cards": [{"id": OTHER, "title": "R"}], "next_cursor": null}),
         ),

@@ -45,7 +45,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
   const query = widget('input', 'query');
   query.type = 'search'; query.autocomplete = 'off';
   query.placeholder = 'Words, tag:…, -tag:…';
-  const label = el('label', null, 'Brain query'); label.htmlFor = query.id;
+  const label = el('label', null, 'second-brain query'); label.htmlFor = query.id;
   const search = widget('button', 'search', 'Search'); search.type = 'submit'; search.className = 'mini';
   const form = el('form', 'records-query-form'); form.setAttribute('role', 'search'); form.append(label, query, search);
   form.onsubmit = event => { event.preventDefault(); runCommand('wb-records-search'); };
@@ -73,12 +73,12 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
   let noteOpen: string | null = null;
   const editor = createHeldNoteEditor(editHost, ctx, savedNote, draftsChanged);
 
-  /* The rows of a list: what Brain gave, and in the held notes a row for each draft whose note is not among them. */
+  /* The rows of a list: what second-brain gave, and in the held notes a row for each draft whose note is not among them. */
   function rowsOf(from: Pick<Snapshot, 'place' | 'list' | 'single'> | null): Listed[] {
     const rows = from?.list.records ?? [];
     if (!from || from.single || from.place.mode !== 'held') return rows;
     return [...rows, ...editor.drafts().filter(note => !rows.some(row => row.id === note.id)).map(note =>
-      ({ ...note, note: 'Unsaved draft. The list from Brain does not have this note.' }))];
+      ({ ...note, note: 'Unsaved draft. The list from second-brain does not have this note.' }))];
   }
 
   function draftsChanged() {
@@ -255,7 +255,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     const draft = () => next.mode === 'held' ? draftOf(next.id) : undefined;
     let gone = '', record = lookup && await lookup.catch((error: unknown) => {
       if (!(refreshList || draft()) || !(error instanceof BrainHttpError) || error.status !== 404) throw error;
-      gone = 'This record is gone: Brain has none with this id that Workbench may read.';
+      gone = 'This record is gone: second-brain has none with this id that Workbench may read.';
       return null;
     });
     if (gone) record = draft() ?? null;
@@ -314,7 +314,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
   }
 
   function searchPlace(base: Place, q: unknown): Place {
-    if (!validBrainQuery(q)) throw new Error('Enter a valid Brain query of at most 200 characters.');
+    if (!validBrainQuery(q)) throw new Error('Enter a valid second-brain query of at most 200 characters.');
     return { mode: 'search', q, selected: base.mode === 'search' && base.q === q ? base.selected : null, id: null };
   }
 
@@ -323,7 +323,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     if (target.kind === 'held-notes') return { ...base, mode: 'held', selected: base.mode === 'held' ? base.selected : null, id: null };
     if (target.kind !== 'brain' && target.kind !== 'held-note') throw new Error('Unsupported Records target.');
     const id = uuid(target.id);
-    if (!id) throw new Error('Expected the full Brain record ID.');
+    if (!id) throw new Error('Expected the full second-brain record ID.');
     const mode = target.kind === 'brain' ? 'search' : 'held';
     const selected = mode === base.mode && snapshot && !rowsOf(snapshot).some(row => row.id === id) ? base.selected : id;
     return { ...base, mode, selected, id };
@@ -355,9 +355,9 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     commands.register(name, `Records: ${doc}`, action, undefined, when, 'records');
     for (const key of keys) commands.bind('records', key, name);
   };
-  command('wb-records-query', 'focus the Brain query', () => { supersede(); query.focus(); query.select(); }, undefined, '/');
+  command('wb-records-query', 'focus the second-brain query', () => { supersede(); query.focus(); query.select(); }, undefined, '/');
   query.oninput = supersede;
-  commands.register('wb-records-search', 'Records: search using Brain query syntax', async q => {
+  commands.register('wb-records-search', 'Records: search using second-brain query syntax', async q => {
     const fromForm = q === undefined && form.contains(document.activeElement);
     const next = searchPlace(place, q ?? query.value);
     if (await navigate(next, 'visit') && fromForm && shown && form.contains(document.activeElement)) {
@@ -379,7 +379,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     if (snapshot?.record && editable(snapshot.record)) return navigate(targetPlace(place, { kind: 'held-note', id: snapshot.record.id }), 'visit');
   }, () => place.mode !== 'held' && snapshot?.record && editable(snapshot.record), 'e');
   command('wb-records-save', 'save the current held note', () => editor.save(), () => editor.canSave(), 'C-s', 's');
-  commands.register('wb-records-visit', 'Records: open a record by its ID', id => navigate(targetPlace(place, { kind: 'brain', id }), 'visit'), { string: 'Brain record ID: ' }, undefined, 'records');
+  commands.register('wb-records-visit', 'Records: open a record by its ID', id => navigate(targetPlace(place, { kind: 'brain', id }), 'visit'), { string: 'second-brain record ID: ' }, undefined, 'records');
   const leads = { outbound: () => snapshot?.record?.links.flatMap(link => link.is) ?? [], inbound: () => snapshot?.record?.linked_by.map(link => link.id) ?? [] };
   for (const direction of ['outbound', 'inbound'] as const) {
     const action = `wb-records-follow-${direction}` as const;

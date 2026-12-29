@@ -4954,7 +4954,7 @@ async fn a_session_says_how_things_stand() {
     }
 }
 
-/// One that waits for a task in Brain is told when that is done.
+/// One that waits for a task in second-brain is told when that is done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_that_is_done_wakes_the_session_that_waits_for_it() {
     use axum::extract::Path;

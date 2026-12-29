@@ -3,9 +3,9 @@ import path from 'node:path';
 import { idOf, type Doc } from '../brain.mts';
 import { H, dpage } from '../daemon.mts';
 import { ofRecords, withRecordService } from '../record-service.mts';
-import { check, section, until } from '../shared.mts';
+import { check, section, shot, until } from '../shared.mts';
 
-await section('Following Brain backlinks belongs to the chosen note frame', () => withRecordService(async brain => {
+await section('Following second-brain backlinks belongs to the chosen note frame', () => withRecordService(async brain => {
   const dir = fs.mkdtempSync(path.join(H.notesDir, 'backlink-headings-'));
   const filename = path.join(dir, 'notes.org'), file = path.relative(H.notesDir, filename);
   const first = brain.record.id, second = idOf(0x8156);
@@ -26,6 +26,7 @@ await section('Following Brain backlinks belongs to the chosen note frame', () =
     check('Visiting a file does not look up an Org ID or show the backlinks panel', !await panel.isVisible() && !reads.length);
     await p.keyboard.press('Control+c'); await p.keyboard.press('w'); await p.keyboard.press('b');
     const row = panel.getByRole('button', { name: /Records café/ }); await row.waitFor();
+    await shot(p, 'note-backlinks');
     check('The note key follows its heading ID, renders inbound titles literally and stays in the text frame',
       reads.at(-1) === 'org-id:' + first && !await panel.locator('img').count() &&
       await frame.evaluate(root => root.contains(document.activeElement)));
@@ -88,7 +89,7 @@ await section('Following Brain backlinks belongs to the chosen note frame', () =
       brain.setAvailable(false);
       try {
         await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-        check('Tab return clears all titles if Brain is unavailable', await until(async () =>
+        check('Tab return clears all titles if second-brain is unavailable', await until(async () =>
           await inEditor() && await panel.getByText(/unavailable/i).isVisible() &&
           !await panel.getByText(OTHER).count() && !await panel.locator('strong').count(), 1500));
       } finally { brain.setAvailable(true); }
@@ -119,7 +120,7 @@ await section('Following Brain backlinks belongs to the chosen note frame', () =
           return document.getElementById('ed-brain-links')!.hidden;
         }, { change, pos: text.indexOf('Second text'), file: path.relative(H.notesDir, another) });
         await p.clock.runFor(500);
-        check(`A synchronous ${change} round-trip suppresses the panel and subsequent Brain reads`, gone && reads.length === calls);
+        check(`A synchronous ${change} round-trip suppresses the panel and subsequent second-brain reads`, gone && reads.length === calls);
       }
     });
     for (const action of ['lookup', 'selection'] as const) await section(`A pending backlink ${action} cannot publish into a superseding visit`, async () => {
@@ -156,7 +157,7 @@ await section('Following Brain backlinks belongs to the chosen note frame', () =
       await p.evaluate(file => window.__canvas.openView('editor', { kind: 'file', path: file, pos: 0 }), path.relative(H.notesDir, md));
       await button.click();
       await panel.getByRole('button', { name: brain.imported.body.title }).waitFor();
-      check('YAML id addresses the Markdown file in Brain', reads.at(-1) === 'markdown-id:file-level-note');
+      check('YAML id addresses the Markdown file in second-brain', reads.at(-1) === 'markdown-id:file-level-note');
       await move(body.indexOf('Child text'));
       await panel.getByText('No incoming links.').waitFor();
       check('A child inherits the Markdown heading ID, never the identically spelled Org ID or record UUID',

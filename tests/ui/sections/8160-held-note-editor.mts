@@ -8,7 +8,7 @@ await section('Workbench held note drafts, strict saves and conflicts', () => wi
   const { held, otherHeld } = f;
   const saveURL = ORIGIN + '/api/brain/save', saves = (id: string) => (r: Request) => r.url() === saveURL && r.postDataJSON().ref === id;
   const answered = (id: string) => p.waitForResponse(r => saves(id)(r.request()));
-  /* How often Brain took a save of one of them from Workbench. */
+  /* How often second-brain took a save of one of them from Workbench. */
   const taken = () => [held, otherHeld].flatMap(note => [note, ...note.versions]).filter(note => note.changed_by === 'owner').length;
   const detail = p.locator('#records-detail');
   const editor = detail.locator('.held-note-editor');
@@ -41,7 +41,7 @@ await section('Workbench held note drafts, strict saves and conflicts', () => wi
   p.on('request', r => requests.push(r.method() + ' ' + new URL(r.url()).pathname));
   p.on('websocket', ws => { if (new URL(ws.url()).pathname.endsWith('/edit')) editSockets.push(ws.url()); });
   try {
-    // Keep Brain configured, but give Workbench only the package's local command runtime.
+    // Keep second-brain configured, but give Workbench only the package's local command runtime.
     await p.route('**/api/info', async route => {
       const response = await route.fetch();
       await route.fulfill({ response, json: { ...await response.json(), edit: false } });
@@ -128,7 +128,7 @@ await section('Workbench held note drafts, strict saves and conflicts', () => wi
     f.refusing.request = (method: string) => method === 'POST' ? 'this looks like a key or a token; nothing was saved' : undefined;
     await Promise.all([answered(otherHeld.id), save.click()]);
     await status.filter({ hasText: /^Held note could not be saved: this looks like a key or a token; nothing was saved\. Your draft was kept\.$/ }).waitFor();
-    check('A save that Brain refuses shows its reason and keeps the draft', await body() === draftB && await save.isEnabled());
+    check('A save that second-brain refuses shows its reason and keeps the draft', await body() === draftB && await save.isEnabled());
     f.refusing.request = undefined;
     const delivered = Promise.withResolvers<void>();
     await p.route(saveURL, async route => {

@@ -120,7 +120,7 @@ await section('Linked task captures and source visits', async () => {
       (await caption(detail))?.includes(pageId));
     await detail.getByRole('button', { name: 'Close', exact: true }).click();
 
-    const authoritative = 'New page task title from Brain', localBody = 'Uncommitted edits to the page task.';
+    const authoritative = 'New page task title from second-brain', localBody = 'Uncommitted edits to the page task.';
     await open('tasks', { kind: 'agenda', arrangement: 'week', from: brain.today });
     await row(pageTitle).dblclick();
     await detail.getByRole('button', { name: 'Edit…', exact: true }).click();

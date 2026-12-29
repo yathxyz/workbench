@@ -227,7 +227,7 @@ async fn tick(api: ApiState) {
     }
 }
 
-/// Asks Brain how the tasks stand that sessions wait for, until the web stops.
+/// Asks second-brain how the tasks stand that sessions wait for, until the web stops.
 async fn tasks(api: ApiState) {
     let Some(brain) = &api.app.brain else { return };
     let mut ticks = interval_at(Instant::now(), TASKS_EVERY);
@@ -379,7 +379,7 @@ async fn gate(
 /// Refusals logged in one minute; the rest of that minute's are only counted, so a
 /// peer without a token cannot fill the log.
 const REFUSALS_LOGGED: u32 = 60;
-/// How often Brain is asked for each task that a session waits for.
+/// How often second-brain is asked for each task that a session waits for.
 const TASKS_EVERY: Duration = Duration::from_secs(10);
 
 /// The minute of the last refusal, and how many that minute has had.

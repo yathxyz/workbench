@@ -17,7 +17,7 @@ await section('Undo takes back the last act of this tab, whatever it was (N107)'
   const id = (name: string) => cards.find(c => c.title === name)!.id;
   const sent = () => brain.reviews.map(r => [cards.find(c => c.id === r.card)!.title, r.grade].join(' ')).join(', ');
   const p = await reviewPage();
-  /* Presses u and gives what Brain got for it, or none within a time that is ample for an answer from this page. */
+  /* Presses u and gives what second-brain got for it, or none within a time that is ample for an answer from this page. */
   const undo = async () => {
     const before = brain.reviews.length;
     await p.locator('#v-review').focus(); await p.keyboard.press('u');
@@ -55,7 +55,7 @@ await section('Undo takes back the last act of this tab, whatever it was (N107)'
 await section('A waiting undo takes back its own act or nothing (N107)', async () => {
   const hour = 3600000;
 
-  // The undo waits for Brain; meanwhile another device grades the card, and this tab reads it.
+  // The undo waits for second-brain; meanwhile another device grades the card, and this tab reads it.
   const brain = new ReviewBrain([basic(1, 'A', 'answer'), basic(2, 'B', 'answer')]), a = brain.cards[0]!.id;
   const p = await reviewPage();
   try {
@@ -98,7 +98,7 @@ await section('A waiting undo takes back its own act or nothing (N107)', async (
   } finally { await close(); }
 });
 
-await section('Before an undo is sent, Brain\'s log is read to its end (N107)', async () => {
+await section('Before an undo is sent, second-brain\'s log is read to its end (N107)', async () => {
   const cards = () => [basic(1, 'A', 'answer'), basic(2, 'B', 'answer')], a = cards()[0]!.id;
   const toast = (p: Page) => p.locator('#toast').textContent();
 
@@ -168,11 +168,11 @@ await section('Before an undo is sent, Brain\'s log is read to its end (N107)', 
     await s.locator('#rv-reload').click();
     await until(() => long.reads.reviews > long.afters.length); await sleep(500);
     const line = s.locator('#rv-pending');
-    check('An undo stays when the log was read only in part', await line.isVisible() && (await line.textContent())!.startsWith('1 review waiting to send (Brain is unavailable'), await line.textContent());
+    check('An undo stays when the log was read only in part', await line.isVisible() && (await line.textContent())!.startsWith('1 review waiting to send (second-brain is unavailable'), await line.textContent());
     check('and is not sent', long.posts.length === posts, long.posts.slice(posts));
     long.downAfter = Infinity;
     await online(s); await settled(s);
     check('It is sent once the log is read to its end', long.reviews.at(-1)!.grade === 0 && long.reviews.length === 203, long.reviews.slice(-2));
-    check('and the screen agrees with Brain', await grades(s, a) === '', await grades(s, a));
+    check('and the screen agrees with second-brain', await grades(s, a) === '', await grades(s, a));
   } finally { await s.close(); }
 });

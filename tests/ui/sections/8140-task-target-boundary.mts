@@ -2,7 +2,7 @@ import { TASK_LIST } from '../brain.mts';
 import { dpage, ORIGIN } from '../daemon.mts';
 import { check, section } from '../shared.mts';
 
-await section('Task navigation validates frame-local data before leaving the source or reading Brain', async () => {
+await section('Task navigation validates frame-local data before leaving the source or reading second-brain', async () => {
   const p = await dpage(true, { isolated: true });
   try {
     await p.evaluate(() => window.__canvas.openView('editor', { kind: 'scratch', id: 'Task handoff boundary' }));
@@ -49,7 +49,7 @@ await section('Task navigation validates frame-local data before leaving the sou
     const exceedsTransport = await call(`'((kind . "task-capture") (text . "${'x'.repeat(8192)}") (path . "${'a'.repeat(8157)}") (pos . 0) (tags "dispatch"))`);
     check('Tag defaults do not extend the whole Scheme target text budget', exceedsTransport === 'user-error' &&
       await p.locator('body').getAttribute('data-view') === 'editor');
-    check('Rejected descriptors neither contact Brain nor contact a supplied service', !requests.length, requests);
+    check('Rejected descriptors neither contact second-brain nor contact a supplied service', !requests.length, requests);
 
     const waiting = Promise.withResolvers<void>();
     const id = '0194a000-0000-7000-8000-000000008140';

@@ -2,7 +2,7 @@ import type { Page } from 'playwright-core';
 import { ReviewBrain, basic, grade, logOf, open, pickDeck, reviewPage, text, twoTabs, uuid, type FakeDeck } from '../review-brain.mts';
 import { check, section, sleep, until } from '../shared.mts';
 
-// How Review reads Brain's review log (undo, order, bad times) and how its outbox keeps and sends reviews.
+// How Review reads second-brain's review log (undo, order, bad times) and how its outbox keeps and sends reviews.
 const DAY = 86400000, ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 const pending = (p: Page) => p.locator('#rv-pending');
 const online = (p: Page) => p.evaluate(() => window.dispatchEvent(new Event('online')));
@@ -35,7 +35,7 @@ await section('Each waiting review is kept on its own, and said to be unsaved wh
     await online(q); await online(p);
     await until(() => brain.reviews.length === 2);
     await sleep(300);
-    check('Both reach Brain, each once', brain.reviews.length === 2 && new Set(brain.reviews.map(r => r.id)).size === 2 && (await outboxKeys(p)).length === 0);
+    check('Both reach second-brain, each once', brain.reviews.length === 2 && new Set(brain.reviews.map(r => r.id)).size === 2 && (await outboxKeys(p)).length === 0);
   } finally { await close(); }
 
   const full = new ReviewBrain([basic(1, 'Ares', 'war')]);
@@ -62,7 +62,7 @@ await section('Review reads the history even when the decks fail, and grades not
     await brain.install(p); await open(p);
     await p.locator('#rv-face').getByText('never graded', { exact: true }).waitFor();
     check('Without decks the card graded today is not due again', await text(p, '#rv-due') === '1' && (await logOf(p, cards[0].id)).length === 1 &&
-      (await text(p, '#rv-source')).includes('Brain is unavailable'), await text(p, '#rv-source'));
+      (await text(p, '#rv-source')).includes('second-brain is unavailable'), await text(p, '#rv-source'));
   } finally { await p.close(); }
 
   const down = new ReviewBrain(cards);
@@ -74,7 +74,7 @@ await section('Review reads the history even when the decks fail, and grades not
     const head = await text(q, '#rv-done-head');
     await q.locator('#v-review').focus(); await q.keyboard.press('Space'); await q.keyboard.press('3'); await sleep(200);
     check('Without the history no card is offered to grade, and the view says why',
-      head.startsWith('Brain\'s review history cannot be read, so grading is off: Brain is unavailable') && await q.locator('#rv-reveal').isHidden() && !down.posts.length, head);
+      head.startsWith('second-brain\'s review history cannot be read, so grading is off: second-brain is unavailable') && await q.locator('#rv-reveal').isHidden() && !down.posts.length, head);
     down.reviewsDown = false;
     await q.locator('#rv-reload').click();
     await q.locator('#rv-face').getByText('graded today', { exact: true }).waitFor();
@@ -82,7 +82,7 @@ await section('Review reads the history even when the decks fail, and grades not
   } finally { await q.close(); }
 });
 
-await section('An undo takes back the one event before it, in the order Brain received them', async () => {
+await section('An undo takes back the one event before it, in the order second-brain received them', async () => {
   const { decks, cards } = oneEach(['received out of time', 'undo of a flag', 'refused with its undo']);
   const brain = new ReviewBrain(cards, decks), base = Date.now() - 40 * DAY, at = (ms: number) => new Date(base + ms).toISOString();
   // Received: easy (day 10), again (day 0), undo (day 11). The undo takes back the again, the last received.
@@ -123,7 +123,7 @@ await section('An undo takes back the one event before it, in the order Brain re
   } finally { await p.close(); }
 });
 
-await section('Only Brain\'s answer naming a review takes it out of the outbox', async () => {
+await section('Only second-brain\'s answer naming a review takes it out of the outbox', async () => {
   const brain = new ReviewBrain([basic(1, 'Ares', 'war'), basic(2, 'Hera', 'marriage')]);
   const p = await reviewPage();
   try {
@@ -131,7 +131,7 @@ await section('Only Brain\'s answer naming a review takes it out of the outbox',
     brain.htmlOnce = true;
     await grade(p, 'Ares');
     await pending(p).getByText(/^1 review waiting to send/).waitFor();
-    check('A 200 that is not Brain\'s answer keeps the review', !brain.reviews.length && (await outboxKeys(p)).length === 1);
+    check('A 200 that is not second-brain\'s answer keeps the review', !brain.reviews.length && (await outboxKeys(p)).length === 1);
     await until(() => brain.reviews.length === 1, 8000);
     await pending(p).waitFor({ state: 'hidden' });
     check('It is sent again with the same id, and counts once', brain.posts.length === 2 && brain.posts[0][0].id === brain.posts[1][0].id &&

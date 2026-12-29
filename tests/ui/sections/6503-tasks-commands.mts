@@ -2,7 +2,7 @@ import { TASK_LIST } from '../brain.mts';
 import { dpage } from '../daemon.mts';
 import { check, section, until } from '../shared.mts';
 
-await section('Brain task commands, capture focus and the mesh grip', async () => {
+await section('second-brain task commands, capture focus and the mesh grip', async () => {
   const p = await dpage(true, { isolated: true });
   const tasks = [
     { id: 'first', title: 'Weekly review', place: 'document', change: 1, base: 1, tags: ['issue'], body: { state: 'todo', due: '2024-01-01' } },

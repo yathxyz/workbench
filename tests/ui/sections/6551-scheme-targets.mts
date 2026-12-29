@@ -140,7 +140,7 @@ await section('Frame-local Scheme opens every built-in view on its requested dat
     await open('tasks', { kind: 'brain', id: task.id });
     const detail = p.getByRole('dialog', { name: task.title, exact: true });
     await detail.waitFor();
-    check('Scheme Tasks opens the requested Brain task’s detail', await detail.getByText(task.body.text, { exact: true }).isVisible() &&
+    check('Scheme Tasks opens the requested second-brain task’s detail', await detail.getByText(task.body.text, { exact: true }).isVisible() &&
       await p.locator(`#tk-brain .tk-card.on[data-task-id="${task.id}"]`).count() === 1);
     await detail.getByRole('button', { name: 'Close', exact: true }).click();
 

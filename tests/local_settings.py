@@ -1,7 +1,7 @@
-"""Optional Brain and agent-hub settings of the local launcher.
+"""Optional second-brain and agent-hub settings of the local launcher.
 
 argv: the launcher's module directory, then optionally the packaged workbench-local program. With the
-program, a real launch must reach a fake Brain and a fake agent hub on loopback with the throwaway
+program, a real launch must reach a fake second-brain and a fake agent hub on loopback with the throwaway
 tokens, which only wb-web and edwind read.
 """
 

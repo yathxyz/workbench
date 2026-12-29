@@ -1,28 +1,38 @@
+import { ORIGIN } from '../daemon.mts';
 import { withRecordService } from '../record-service.mts';
 import { ReviewBrain, basic, grade, logOf, open, pickDeck, reveal, reviewPage, text, uuid, type FakeDeck } from '../review-brain.mts';
-import { check, section, sleep, until } from '../shared.mts';
+import { check, section, shot, sleep, until } from '../shared.mts';
 
-// Review reads its cards, decks and reviews from Brain through wb-web, and keeps the reviews it makes
-// in the browser until Brain has them.
+// Review reads its cards, decks and reviews from second-brain through wb-web, and keeps the reviews it makes
+// in the browser until second-brain has them.
 const DAY = 86400000;
 
-await section('Review says plainly when Brain cannot be read or has no cards', async () => {
+await section('Review says plainly when second-brain cannot be read or has no cards', async () => {
   const p = await reviewPage();
   try {
-    // This harness has no Brain configured.
+    // This harness has no second-brain configured.
     await open(p);
     await p.locator('#rv-done-box').waitFor();
     const head = await text(p, '#rv-done-head');
-    check('Without a Brain the view says so', head === 'Brain is not configured' && await text(p, '#rv-source') === head && await text(p, '#rv-due') === '0', head);
+    check('Without a second-brain the view says so', head === 'second-brain is not configured' && await text(p, '#rv-source') === head && await text(p, '#rv-due') === '0', head);
     await new ReviewBrain([]).install(p);
     await p.locator('#rv-reload').click();
-    await p.locator('#rv-done-head').getByText('There are no flashcards in Brain.', { exact: true }).waitFor();
-    check('An empty Brain says there are no cards, and no sample deck appears',
-      await text(p, '#rv-source') === 'Brain · 0 cards' && await p.locator('#rv-deck option').count() === 1);
+    await p.locator('#rv-done-head').getByText('There are no flashcards in second-brain.', { exact: true }).waitFor();
+    check('An empty second-brain says there are no cards, and no sample deck appears',
+      await text(p, '#rv-source') === 'second-brain · 0 cards' && await p.locator('#rv-deck option').count() === 1);
+    await p.route(ORIGIN + '/api/cards', r => r.fulfill({ status: 503, json: { code: 'cards_not_configured',
+      error: 'Workbench has no address for flashcards (services.workbench.brain.cardsUrl)' } }));
+    await p.locator('#rv-reload').click();
+    await p.locator('#rv-done-head').getByText('services.workbench.brain.cardsUrl').waitFor();
+    await p.setViewportSize({ width: 390, height: 844 });
+    await p.evaluate(() => { if (document.body.classList.contains('side-open')) window.__canvas.toggleDockTerm(); });
+    await p.locator('#side').waitFor({ state: 'hidden' });
+    check('On a phone the name of the missing setting is all to be read', await p.locator('#rv-done-box').evaluate(box => box.scrollWidth <= box.clientWidth));
+    await shot(p, 'review-no-cards-phone');
   } finally { await p.close(); }
 });
 
-await section('The deck picker lists Brain decks, a card under each of its decks, and cards in none', async () => {
+await section('The deck picker lists second-brain decks, a card under each of its decks, and cards in none', async () => {
   const p = await reviewPage();
   const greekA: FakeDeck = { id: 'aaaaaaaa-0000-4000-8000-000000000001', title: 'Greek' };
   const greekB: FakeDeck = { id: 'bbbbbbbb-0000-4000-8000-000000000002', title: 'Greek' };
@@ -80,7 +90,7 @@ await section('Cloze cards ask the numbered deletion, or every deletion without 
   } finally { await p.close(); }
 });
 
-await section('Reviews are read page by page and scheduled by when they were made, not when Brain got them', async () => {
+await section('Reviews are read page by page and scheduled by when they were made, not when second-brain got them', async () => {
   const p = await reviewPage();
   const decks = ['ordered', 'undone', 'tied', 'filler'].map((title, i) => ({ id: uuid(800 + i), title }));
   const cards = decks.map((d, i) => basic(i + 1, `card ${d.title}`, 'answer', { decks: [d.id] }));
@@ -88,10 +98,10 @@ await section('Reviews are read page by page and scheduled by when they were mad
   // Received late-first: the again (day 10) came before the easy (day 0).
   brain.seed({ card: cards[0].id, grade: 1, reviewed_at: at(10 * DAY) });
   brain.seed({ card: cards[0].id, grade: 4, reviewed_at: at(0) });
-  // An undo Brain received before any review of its card has nothing to undo, whatever its time.
+  // An undo second-brain received before any review of its card has nothing to undo, whatever its time.
   brain.seed({ card: cards[1].id, grade: 0, reviewed_at: at(120000) });
   brain.seed({ card: cards[1].id, grade: 3, reviewed_at: at(60000) });
-  // Made at one time: Brain's cursor order decides, compared as numbers (9 before 10).
+  // Made at one time: second-brain's cursor order decides, compared as numbers (9 before 10).
   brain.next = 9;
   brain.seed({ card: cards[2].id, grade: 3, reviewed_at: at(DAY) });
   brain.seed({ card: cards[2].id, grade: 0, reviewed_at: at(DAY) });
@@ -106,10 +116,10 @@ await section('Reviews are read page by page and scheduled by when they were mad
       const byTime = [...log].sort((a: ReviewLine, b: ReviewLine) => Date.parse(a.reviewed_at) - Date.parse(b.reviewed_at));
       return { shown: shown[shown.indexOf('stability S') + 1], sorted: FSRS.state(byTime).s.toFixed(2) + ' d', received: FSRS.state(log).s.toFixed(2) + ' d', grades: log.map((r: ReviewLine) => r.grade).join() };
     }, cards[0].id);
-    check('The log keeps Brain\'s order and the scheduler reads it by reviewed_at', state.grades === '1,4' && state.shown === state.sorted && state.sorted !== state.received, state);
+    check('The log keeps second-brain\'s order and the scheduler reads it by reviewed_at', state.grades === '1,4' && state.shown === state.sorted && state.sorted !== state.received, state);
     const isNew = async (deck: string) => { await pickDeck(p, deck); await p.locator('#rv-state span').first().waitFor(); return (await text(p, '#rv-state')).includes('new') && await text(p, '#rv-due') === '1'; };
-    check('An undo is matched in the order Brain received it: one received first undoes nothing', !await isNew('undone'));
-    check('Reviews made at one time follow Brain\'s cursors as numbers', await isNew('tied'));
+    check('An undo is matched in the order second-brain received it: one received first undoes nothing', !await isNew('undone'));
+    check('Reviews made at one time follow second-brain\'s cursors as numbers', await isNew('tied'));
     check('Every page of reviews is read on load', (await logOf(p, cards[3].id)).length === 250 && brain.afters.length >= 2 && brain.afters[0] === '0', brain.afters);
     const last = brain.reviews.at(-1)!.cursor, reads = brain.afters.length;
     brain.seed({ card: cards[3].id, grade: 3, reviewed_at: at(300000) });
@@ -119,7 +129,7 @@ await section('Reviews are read page by page and scheduled by when they were mad
   } finally { await p.close(); }
 });
 
-await section('Reviews wait in the browser until Brain has them, and count once', async () => {
+await section('Reviews wait in the browser until second-brain has them, and count once', async () => {
   const p = await reviewPage();
   const cards = ['Ares', 'Hera', 'Zeus', 'Leto', 'Iris'].map((front, i) => basic(i + 1, front, 'a god'));
   const brain = new ReviewBrain(cards);
@@ -130,8 +140,8 @@ await section('Reviews wait in the browser until Brain has them, and count once'
     await open(p);
     brain.writesDown = true;
     await grade(p, 'Ares');
-    await pending().getByText(/^1 review waiting to send \(Brain is unavailable\)/).waitFor();
-    check('A grade shows at once while Brain cannot take it', await text(p, '#rv-due') === '4' && !brain.reviews.length);
+    await pending().getByText(/^1 review waiting to send \(second-brain is unavailable\)/).waitFor();
+    check('A grade shows at once while second-brain cannot take it', await text(p, '#rv-due') === '4' && !brain.reviews.length);
     const queued = brain.posts[0][0];
 
     await p.reload(); await p.waitForFunction(() => window.__canvas?.BOOTED);
@@ -143,9 +153,9 @@ await section('Reviews wait in the browser until Brain has them, and count once'
     await pending().waitFor({ state: 'hidden' });
     check('Back online, the same review is sent once', brain.reviews.length === 1 && brain.reviews[0].id === queued.id && brain.posts.every(b => b.length === 1 && b[0].id === queued.id), brain.posts);
     await p.locator('#rv-reload').click(); await sleep(300);
-    check('A sent review read back from Brain counts once', (await logOf(p, cards[0].id)).length === 1 && await text(p, '#rv-due') === '4');
+    check('A sent review read back from second-brain counts once', (await logOf(p, cards[0].id)).length === 1 && await text(p, '#rv-due') === '4');
 
-    // Brain stores the grade, and its answer is lost only after a reload has read it back: no retry can race the reload.
+    // second-brain stores the grade, and its answer is lost only after a reload has read it back: no retry can race the reload.
     let lose!: () => void;
     brain.loseAnswer = new Promise(r => { lose = r; });
     await grade(p, 'Hera');
@@ -155,7 +165,7 @@ await section('Reviews wait in the browser until Brain has them, and count once'
     await pending().waitFor({ state: 'hidden' });
     lose();
     await sleep(2500); // past the first retry the lost answer schedules
-    check('A review whose answer was lost is found in Brain\'s log, counted once and not sent again',
+    check('A review whose answer was lost is found in second-brain\'s log, counted once and not sent again',
       (await logOf(p, cards[1].id)).length === 1 && ids(1).length === 1 && brain.posts.filter(b => b[0].card === cards[1].id).length === 1 && await text(p, '#rv-due') === '3');
 
     brain.writesDown = true;
@@ -171,7 +181,7 @@ await section('Reviews wait in the browser until Brain has them, and count once'
 
     brain.refuse.push({ status: 403, body: { error: 'review 1: this key may not write documents' } });
     await grade(p, 'Iris');
-    await pending().getByText('1 review waiting to send (Brain cannot be written (review 1: this key may not write documents))', { exact: true }).waitFor();
+    await pending().getByText('1 review waiting to send (second-brain cannot be written (review 1: this key may not write documents))', { exact: true }).waitFor();
     const tries = brain.posts.length;
     await sleep(2500);
     check('What the key may not write is kept and not tried again by itself', brain.posts.length === tries && !ids(4).length);
@@ -188,7 +198,7 @@ await section('Reviews wait in the browser until Brain has them, and count once'
   } finally { await p.close(); }
 });
 
-await section('Review opens a card\'s Brain record', () => withRecordService(async f => {
+await section('Review opens a card\'s second-brain record', () => withRecordService(async f => {
   const p = await reviewPage();
   try {
     await new ReviewBrain([basic(1, 'Which record is this?', 'the fixture', { id: f.record.id })]).install(p);
@@ -197,6 +207,6 @@ await section('Review opens a card\'s Brain record', () => withRecordService(asy
     await p.locator('#v-review').focus(); await p.keyboard.press('o');
     const detail = p.locator(`#records-detail[data-record-id="${f.record.id}"]`);
     await detail.waitFor();
-    check('o opens the card in Records by its Brain id', await p.locator('body').getAttribute('data-view') === 'records');
+    check('o opens the card in Records by its second-brain id', await p.locator('body').getAttribute('data-view') === 'records');
   } finally { await p.close(); }
 }));

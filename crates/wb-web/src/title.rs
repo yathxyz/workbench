@@ -15,7 +15,7 @@ use crate::brain::Brain;
 use crate::{App, AppState, FeedMsg, basename};
 
 /// How long the title of a task is used before it is asked for again, and how long to
-/// wait when Brain did not answer.
+/// wait when second-brain did not answer.
 const TASK_AGE: Duration = Duration::from_secs(300);
 const TASK_RETRY: Duration = Duration::from_secs(30);
 /// When to look for a worker's name after its first event: its parent writes the file
@@ -82,7 +82,7 @@ impl App {
     }
 }
 
-/// The task as Brain knows it: its name `task:` and a number, the id, or after `task:` the end of the id.
+/// The task as second-brain knows it: its name `task:` and a number, the id, or after `task:` the end of the id.
 fn reference(task: &str) -> Option<&str> {
     let rest = task.strip_prefix("task:").unwrap_or(task);
     if rest.len() == 36 && Uuid::parse_str(rest).is_ok() {
@@ -136,7 +136,7 @@ pub async fn follow(app: AppState) {
 }
 
 impl App {
-    /// Asks Brain for the tasks whose title is unknown or old.
+    /// Asks second-brain for the tasks whose title is unknown or old.
     async fn ask_tasks(&self, brain: &Brain) {
         let task = |s: &Summary| {
             let task = s.acp.as_ref()?.task.as_deref()?;
@@ -155,7 +155,7 @@ impl App {
             let old = held.and_then(|(title, _)| title);
             let (title, wait) = match brain.title(&r).await {
                 Ok(title) => (title.filter(|t| !t.trim().is_empty()), TASK_AGE),
-                // Brain is away: what is known still holds.
+                // second-brain is away: what is known still holds.
                 Err(_) => (old.clone(), TASK_RETRY),
             };
             let changed = title != old;

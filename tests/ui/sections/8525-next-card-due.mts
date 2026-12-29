@@ -38,10 +38,10 @@ await section('With nothing left, Review shows the next card when it comes due (
     await p.locator('#v-review').focus(); await p.locator('#rv-log').getByText('waiting').waitFor();
     answer.resolve(); await p.locator('#rv-log').getByText('waiting').waitFor({ state: 'detached' });
     const at = await p.evaluate(() => document.activeElement?.id);
-    check('Brain\'s answer to a grade leaves the keyboard where it is', at === 'v-review', at);
+    check('second-brain\'s answer to a grade leaves the keyboard where it is', at === 'v-review', at);
     await grade(p, 'A', '1');
     await nothing(p);
-    await p.locator('#rv-pending').waitFor({ state: 'hidden' }); // Brain's answer to a grade draws the view too.
+    await p.locator('#rv-pending').waitFor({ state: 'hidden' }); // second-brain's answer to a grade draws the view too.
     await hide(p, true);
     await p.clock.fastForward(12 * MIN); await sleep(300);
     check('A page that is not seen draws nothing', await p.locator('#rv-done-box').isVisible(), await face(p));

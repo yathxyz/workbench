@@ -144,12 +144,12 @@ function brainTasksChrome() {
     const from = brainAgendaFrom();
     brainAgendaTitle.textContent = `Agenda for ${BT.location.days} ${BT.location.days === 1 ? 'day' : 'days'} from ${from}`;
   }
-  $('#tk-status')!.textContent = BT.availability === 'checking' ? 'Checking brain…'
-    : BT.availability === 'unconfigured' ? 'brain is not configured.'
-    : BT.availability === 'offline' ? `brain is unavailable. ${BT.error}`.trim()
+  $('#tk-status')!.textContent = BT.availability === 'checking' ? 'Checking second-brain…'
+    : BT.availability === 'unconfigured' ? 'second-brain is not configured.'
+    : BT.availability === 'offline' ? `second-brain is unavailable. ${BT.error}`.trim()
     : BT.writing ? 'Saving task…'
-    : BT.error || (show && !BT.groups.length ? 'Loading brain tasks…' : [
-      BT.feedDown ? 'brain change feed unavailable. Refreshing periodically.' : '',
+    : BT.error || (show && !BT.groups.length ? 'Loading second-brain tasks…' : [
+      BT.feedDown ? 'second-brain change feed unavailable. Refreshing periodically.' : '',
     ].filter(Boolean).join(' '));
   $('#tk-brain-filters')!.textContent = [BT.filter.q, BT.filter.tag && `tag: ${BT.filter.tag}`, BT.filter.state && `state: ${BT.filter.state}`].filter(Boolean).join(' · ');
   const message = $('#tk-brain-message')!;
@@ -193,7 +193,7 @@ async function openTaskAgenda(t: JsonObject): Promise<void> {
   if (brainFilter.open) brainFilter.close();
   await brainTasksArrange(t.arrangement as BrainArrangement, undefined, (t.from as string | undefined) ?? null, (t.days as number | undefined) ?? BRAIN_DEFAULT_DAYS);
   if (sequence !== taskOpenSequence || VIEW !== 'tasks') return;
-  if (!brainTasksShowing() || BT.error) throw new Error($('#tk-status')!.textContent || 'Brain is unavailable.');
+  if (!brainTasksShowing() || BT.error) throw new Error($('#tk-status')!.textContent || 'second-brain is unavailable.');
 }
 export function brainTasksStart(targeted = false) {
   brainRestorePosition();
@@ -450,11 +450,11 @@ async function resolveTaskId(id: string, signal: AbortSignal) {
   let snapshot: BrainTask[];
   try { snapshot = await brain.issues(brainEmptyFilter(), signal); }
   catch (e) {
-    if (e instanceof BrainHttpError && e.code === 'brain_not_configured') throw new Error('brain is not configured.');
-    throw new Error('Brain is unavailable.' + (e instanceof BrainHttpError ? ' ' + e.message : ''));
+    if (e instanceof BrainHttpError && e.code === 'brain_not_configured') throw new Error('second-brain is not configured.');
+    throw new Error('second-brain is unavailable.' + (e instanceof BrainHttpError ? ' ' + e.message : ''));
   }
   const task = snapshot.find(t => t.id === id);
-  if (!task) throw new Error('No visible Brain task with id ' + id);
+  if (!task) throw new Error('No visible second-brain task with id ' + id);
   requireFreeTaskEditor(); // A draft may have opened during the lookup.
   return async () => {
     requireFreeTaskEditor();
@@ -466,7 +466,7 @@ async function resolveTaskId(id: string, signal: AbortSignal) {
       if (sequence !== taskOpenSequence || VIEW !== 'tasks') return;
       row = BT.rows.find(r => r.task.id === task.id);
     }
-    if (!row) throw new Error('No visible Brain task with id ' + id);
+    if (!row) throw new Error('No visible second-brain task with id ' + id);
     if (brainFilter.open) brainFilter.close();
     brainTaskSelect(row);
     $('.tk-card.on', brainPane)?.scrollIntoView({ block: 'nearest' });
@@ -485,7 +485,7 @@ export async function openTaskTarget(t: JsonObject): Promise<void> {
   await (BT.queued || BT.refreshing || brainTasksRefresh());
   if (sequence !== taskOpenSequence || VIEW !== 'tasks') return;
   requireFreeTaskEditor();
-  if (!brainTasksShowing()) throw new Error($('#tk-status')!.textContent || 'Brain is unavailable.');
+  if (!brainTasksShowing()) throw new Error($('#tk-status')!.textContent || 'second-brain is unavailable.');
   brainTaskEdit(null, '', '', capture);
 }
 function brainFormMessage(message: string) {
@@ -495,7 +495,7 @@ function brainTaskEdit(t: BrainTask | null, quick = '', hint = '', capture?: { b
   if (brainEditor.open || !brainTasksShowing()) return;
   if (brainFilter.open) brainFilter.close();
   if (brainDetail.open) brainDetail.close();
-  $('#tk-brain-editor-title')!.textContent = t ? `Edit ${brainRef(t)}` : 'New brain task';
+  $('#tk-brain-editor-title')!.textContent = t ? `Edit ${brainRef(t)}` : 'New second-brain task';
   const priority = word(t?.body.priority);
   const state = t ? stateOf(t) : 'todo';
   for (const [select, value] of [[brainPriority, priority], [brainField(brainEditorForm, 'state') as HTMLSelectElement, state]] as const) {
@@ -518,8 +518,8 @@ function brainTaskEdit(t: BrainTask | null, quick = '', hint = '', capture?: { b
   brainEditor.showModal();
 }
 async function brainTaskWrite(t: BrainTask | null, fields: BrainFields): Promise<string | null> {
-  if (BT.writing) return 'A brain save is already in progress.';
-  if (!brainTasksShowing()) return 'brain is unavailable. Nothing was sent.';
+  if (BT.writing) return 'A second-brain save is already in progress.';
+  if (!brainTasksShowing()) return 'second-brain is unavailable. Nothing was sent.';
   BT.writing = true; BT.message = '';
   if (t) BT.feedback.delete(t.id);
   brainTasksChrome();
@@ -538,7 +538,7 @@ async function brainTaskWrite(t: BrainTask | null, fields: BrainFields): Promise
       toast(`Added ${id.slice(-8)}.`);
     }
   } catch (e) {
-    failure = e instanceof BrainHttpError ? e.message : 'Could not reach brain. Check the current task before trying again.';
+    failure = e instanceof BrainHttpError ? e.message : 'Could not reach second-brain. Check the current task before trying again.';
     BT.message = failure;
     if (t) BT.feedback.set(t.id, failure);
   } finally {
@@ -599,7 +599,7 @@ function registerBrainCommands({ commands, open }: ViewContext) {
     commands.register(name, doc, () => { if (available()) return fn(); }, undefined, available, 'tasks');
     for (const key of keys) commands.bind('tasks', key, name);
   };
-  commands.register('wb-tasks-refresh', 'Tasks: refresh Brain tasks', () => { void brainTasksRefresh(); }, undefined, undefined, 'tasks');
+  commands.register('wb-tasks-refresh', 'Tasks: refresh second-brain tasks', () => { void brainTasksRefresh(); }, undefined, undefined, 'tasks');
   commands.bind('tasks', 'r', 'wb-tasks-refresh');
   const arrange = (arrangement: BrainArrangement) => { ++taskOpenSequence; return brainTasksArrange(arrangement); };
   command('arrange', 'Tasks: switch between Columns and Agenda', () => arrange(BT.arrangement === 'columns' ? 'week' : 'columns'), 'a');
@@ -632,7 +632,7 @@ function registerBrainCommands({ commands, open }: ViewContext) {
   command('quick', 'Tasks: focus quick capture', () => brainQuick.focus(), 'n');
   command('new', 'Tasks: open the new task form', () => brainTaskEdit(null), 'N');
   command('capture', 'Tasks: submit quick capture', brainSubmitQuick);
-  // An open draft still owns its submit action when Brain goes offline. The
+  // An open draft still owns its submit action when second-brain goes offline. The
   // save routine reports that nothing was sent, rather than swallowing Save.
   commands.register('wb-tasks-save', 'Tasks: save the task form', brainSubmitEditor, undefined, () => brainEditor.open, 'tasks');
   commands.register('wb-tasks-open-source', 'Tasks: open the task’s source in Editor layout', () => brainReturnToSource(open), undefined, brainActiveSource, 'tasks');

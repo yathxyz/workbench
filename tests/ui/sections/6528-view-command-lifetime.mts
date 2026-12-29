@@ -184,7 +184,7 @@ await section('Editor layout rejects a named argument command outside the layout
   } finally { await p.close(); }
 });
 
-await section('Tasks Save belongs to its open form even when Brain goes offline', async () => {
+await section('Tasks Save belongs to its open form even when second-brain goes offline', async () => {
   const p = await newDaemonPage({ isolated: true });
   let online = true, writes = 0;
   try {
@@ -197,10 +197,10 @@ await section('Tasks Save belongs to its open form even when Brain goes offline'
     await editor.getByLabel('Title').fill('Draft while offline');
     online = false;
     await p.evaluate(() => window.L.evalText('(wb-tasks-refresh)'));
-    await p.getByText('brain is unavailable.', { exact: false }).first().waitFor({ state: 'attached' });
+    await p.getByText('second-brain is unavailable.', { exact: false }).first().waitFor({ state: 'attached' });
     await editor.getByRole('button', { name: 'Save' }).click();
     check('Native Save reports offline without losing or submitting the draft',
-      await editor.getByText('brain is unavailable. Nothing was sent.').isVisible() && await editor.getByLabel('Title').inputValue() === 'Draft while offline' && !writes);
+      await editor.getByText('second-brain is unavailable. Nothing was sent.').isVisible() && await editor.getByLabel('Title').inputValue() === 'Draft while offline' && !writes);
   } finally { await p.close(); }
 });
 

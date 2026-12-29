@@ -46,7 +46,7 @@ await section('An artifact reads the agenda, journal and due cards only as decla
       }, f.today);
       const asked = agenda();
       await p.locator('#grant-review:enabled').waitFor();
-      check('Nothing is read from Brain while the owner has not decided', reads() === 0);
+      check('Nothing is read from second-brain while the owner has not decided', reads() === 0);
       await p.click('#grant-review');
       check('The request says that the page reads the agenda, journal and due flashcards',
         /read your agenda, journal and due flashcards/.test(await p.locator('#grant-action').textContent() ?? ''));
@@ -108,8 +108,8 @@ await section('An artifact reads the agenda, journal and due cards only as decla
 
   const p = await dpage(true, { isolated: true });
   try {
-    const page = await frameOf(p, await create(p, 'Daily page without Brain', PAGE));
-    check('Without a configured Brain the capability resolves null', await page.evaluate(async () => await wb.use('brain') === null));
+    const page = await frameOf(p, await create(p, 'Daily page without second-brain', PAGE));
+    check('Without a configured second-brain the capability resolves null', await page.evaluate(async () => await wb.use('brain') === null));
   } finally {
     try { await remove(p); } finally { await p.close(); fs.rmSync(file, { force: true }); }
   }

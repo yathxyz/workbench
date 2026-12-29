@@ -22,7 +22,7 @@ await section('A held note\'s own save is no conflict with itself (N108)', () =>
     await p.waitForFunction(text => window.Ed.E.frames.some(x => x.root.matches('.held-note-frame .edwin-frame') && x.buffer.text.endsWith(text)), text);
   };
   const reading = () => p.waitForResponse(r => r.url().startsWith(`${ORIGIN}/api/brain/show/${held.id}?`)).then(r => r.finished());
-  /* Saves, and holds back Brain's answer until it is asked for; Brain has the text by then. */
+  /* Saves, and holds back second-brain's answer until it is asked for; second-brain has the text by then. */
   async function saving() {
     const stored = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     await p.route(path, async route => {

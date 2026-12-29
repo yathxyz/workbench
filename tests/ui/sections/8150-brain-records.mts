@@ -18,7 +18,7 @@ const body = (p: Page, id: string) => detail(p, id).locator('#records-body').tex
 const pressInView = async (p: Page, key: string) => { await view(p).focus(); await p.keyboard.press(key); };
 const booted = (p: Page) => p.waitForFunction(() => window.__canvas?.BOOTED && window.__perf?.frame?.ready, null, { timeout: 30000 });
 
-await section('Brain Records: search, explicit follows and device-local navigation', () => withRecordService(async f => {
+await section('second-brain Records: search, explicit follows and device-local navigation', () => withRecordService(async f => {
   const { record, related, hidden, imported } = f;
   const devices: BrowserContext[] = [], brainRequests: { request: Request; api: string }[] = [], popups: Page[] = [];
   const probes: string[] = [], frameBrain: string[] = [];
@@ -75,7 +75,7 @@ await section('Brain Records: search, explicit follows and device-local navigati
     await row(p, related.id, true).waitFor();
     await pressInView(p, 'k');
     await row(p, record.id, true).waitFor();
-    check('Keyboard selection alone does not open a Brain result', !(await view(p).locator('#records-detail[data-record-id]').isVisible()) && readsRelated() === readsBeforeSearch);
+    check('Keyboard selection alone does not open a second-brain result', !(await view(p).locator('#records-detail[data-record-id]').isVisible()) && readsRelated() === readsBeforeSearch);
     await pressInView(p, 'Enter');
     await detail(p, record.id).waitFor();
     await detail(p, record.id).locator('#records-history').getByText('Earlier café record title', { exact: false }).waitFor();
@@ -84,7 +84,7 @@ await section('Brain Records: search, explicit follows and device-local navigati
     check('Tags and owner confirmation are rendered separately',
       (await detail(p, record.id).locator('.records-tag').allTextContents()).join() === 'literal,memory' &&
       await detail(p, record.id).locator('.records-trust').textContent() === 'Owner-confirmed');
-    check('Brain markup, URLs, and embedded link syntax stay inert before an explicit follow',
+    check('second-brain markup, URLs, and embedded link syntax stay inert before an explicit follow',
       await p.evaluate(() => !window.__xss && !document.querySelector('#v-records [data-record-probe], #records-body a, #records-body button, #records-body script')) &&
       readsRelated() === readsBeforeSearch && !probes.length && !popups.length);
 
@@ -143,7 +143,7 @@ await section('Brain Records: search, explicit follows and device-local navigati
       JSON.stringify(absent) === JSON.stringify(withheld) && !JSON.stringify(withheld).includes(hidden.body.title));
     const refresh = p.waitForResponse(r => r.request().method() === 'GET' && ofRecords(r.url()));
     await pressInView(p, 'r');
-    assert.ok((await refresh).ok(), 'Records refresh must re-read from Brain');
+    assert.ok((await refresh).ok(), 'Records refresh must re-read from second-brain');
     await detail(p, record.id).waitFor();
 
     const q = await device();
@@ -198,7 +198,7 @@ await section('Brain Records: search, explicit follows and device-local navigati
           ? [...asked.keys()].every(k => ['words', 'tag', 'full', 'cut', 'limit'].includes(k)) && (asked.get('limit') === null || searches.has(`${asked.get('words') ?? ''}|${asked.getAll('tag')}`))
           : search === '?versions=1&cut=2000' && /^show\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(route.slice(api.length)));
     };
-    check('Records navigation uses only fixed same-origin GET routes, without browser credentials or edwind Brain calls',
+    check('Records navigation uses only fixed same-origin GET routes, without browser credentials or edwind second-brain calls',
       brainRequests.length > 0 && (await Promise.all(brainRequests.map(sameOriginRead))).every(Boolean) &&
       !frameBrain.length && !probes.length && !popups.length && !f.saves.length && !f.misses.length,
       { frameBrain, probes, popups: popups.length, misses: f.misses });
@@ -207,7 +207,7 @@ await section('Brain Records: search, explicit follows and device-local navigati
   }
 }));
 
-await section('Brain Records: any record can be shown, whatever its tags and fields', () => withRecordService(async f => {
+await section('second-brain Records: any record can be shown, whatever its tags and fields', () => withRecordService(async f => {
   const every = f.add({
     title: 'Every kind of field', tags: ['issue', 'artifact', 'closing-record', 'note', 'flashcard', 'a word nobody knows'], names: ['odd:1'], of: f.related.id, text: 'An answer.',
     state: 7, priority: ['A'], due: { day: 1 }, artifact: 'a word', supersedes: 5, answered: [1], resolved: {}, trust: 3, occurred_at: false, journal: true, format: 12,
