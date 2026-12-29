@@ -1,6 +1,7 @@
 # Which Edwin data views could Workbench replace?
 
-Scope: [Edwin 0.23.0, as pinned in `flake.lock`](https://github.com/yathxyz/edwin/tree/cdde7264fd49a09ce21dfe2dec02721a99ef5d5c). Edwin paths below are relative to that revision; Workbench paths are relative to this repository.
+Scope: [Edwin 0.23.0](https://github.com/yathxyz/edwin/tree/cdde7264fd49a09ce21dfe2dec02721a99ef5d5c). Edwin paths below are relative to that revision; Workbench paths are relative to this repository.
+The names of the second-brain commands are those of Edwin 0.39.1, the pin since F-A71; nothing else here was read again at that version.
 `console/manifest.json` identifies the browser modules; `scm/`, `server/`, and `native/` also matter: a browser command can display a buffer produced by the daemon, or be unavailable without the desktop host.
 “Replace” below means retire a **hosted presentation**. A browser route is not a replacement for a disconnected desktop or terminal, an API credential, a daemon command, or the data those commands maintain.
 
