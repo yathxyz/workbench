@@ -4,7 +4,7 @@
 
 - The service is called **second-brain** wherever Workbench names it: in Tasks, Records, Review, Agents, Editor and the palette. Four commands have a new name, for a key that you bound to one: `wb-second-brain-unseen`, `wb-second-brain-open`, `wb-second-brain-seen` and `wb-editor-second-brain-backlinks`. Options, settings and the capability `brain` stay as they are.
 - **Needs Edwin 0.39.1 on the same host at the same time.** Edwin gave its commands the new name, and an agent transcript refuses the one that follows a link by that name.
-- An agent transcript now always refuses the commands that follow a Markdown link, and those that run its code blocks. Before, the first two were refused only after a Markdown text had been open.
+- More commands are refused in agent transcripts.
 - The journal of the web server says when a request to second-brain fails and when it is answered again: which kind of request and the status, never its contents.
 - Tasks no longer waits for ever for a read that gets no answer: after a minute it says that second-brain is unavailable and offers Retry.
 - A click beside the reference of a task selects the task; only the reference itself opens it.
